@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "api": "node server.js",
+    "test": "node --test tests/seguridad.test.js",
     "test:api": "node probar-apis.js"
   },
   "dependencies": {

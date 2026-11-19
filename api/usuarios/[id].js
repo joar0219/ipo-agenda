@@ -1,165 +1,161 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL || '',
-  process.env.VITE_SUPABASE_ANON_KEY || ''
-);
+import { aplicarCors, obtenerConfig } from '../../lib/server/config.js';
+import { requerirSesion } from '../../lib/server/seguridad.js';
+import {
+  actualizarPerfil,
+  buscarPerfilPorId,
+  cambiarPin,
+  clienteAdmin,
+  eliminarPerfil,
+  perfilPublico,
+} from '../../lib/server/servicios.js';
 
 /**
- * API 3: CRUD DE USUARIOS - DETALLE, ACTUALIZAR Y ELIMINAR
- * Rutas:
- *   - GET    /api/usuarios/[id] -> Consulta el detalle de un miembro específico.
- *   - PUT    /api/usuarios/[id] -> Actualiza datos del miembro (nombre, rol, sede, estado).
- *   - DELETE /api/usuarios/[id] -> Elimina o suspende a un miembro institucional.
+ * /api/usuarios/:id
+ * GET    -> detalle (el propio usuario o dominio global)
+ * PUT    -> editar perfil (solo dominio global; impide auto-escalada de rol)
+ * DELETE -> desvincular miembro (solo dominio global)
+ * PATCH  -> cambiar PIN (el propio usuario con PIN actual, o dominio global)
  */
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const config = obtenerConfig();
+  aplicarCors(req, res, config);
 
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
+  if (req.method === 'OPTIONS') return res.status(200).end();
 
-  // Extraer el identificador del usuario de los parámetros de ruta o query
-  const { id } = req.query;
+  const sesion = requerirSesion(req, res, config);
+  if (!sesion) return;
 
-  if (!id) {
+  const id = req.query?.id;
+  if (!id || typeof id !== 'string') {
     return res.status(400).json({
       success: false,
       codigo: 400,
-      mensaje: 'Falta el parámetro identificador (ID) del usuario.'
+      mensaje: 'Falta el identificador del usuario.',
     });
   }
 
-  // =========================================================================
-  // OPERACIÓN GET: CONSULTAR USUARIO POR ID (READ SINGLE)
-  // =========================================================================
-  if (req.method === 'GET') {
-    try {
-      const { data, error } = await supabase
-        .from('perfiles')
-        .select(`
-          id,
-          nombre_completo,
-          telefono,
-          rol,
-          activo,
-          notas,
-          created_at,
-          sedes ( id, nombre, ciudad, departamento, direccion )
-        `)
-        .eq('id', id)
-        .maybeSingle();
+  const esPropio = id === sesion.sub;
 
-      if (error) throw error;
+  try {
+    const admin = clienteAdmin(config);
 
-      if (!data) {
+    if (req.method === 'GET') {
+      if (!esPropio && !sesion.esDominioGlobal) {
+        return res.status(403).json({
+          success: false,
+          codigo: 403,
+          mensaje: 'No puede consultar el perfil de otro miembro.',
+        });
+      }
+
+      const perfil = await buscarPerfilPorId(admin, id);
+      if (!perfil) {
         return res.status(404).json({
           success: false,
           codigo: 404,
-          mensaje: `No se encontró ningún miembro con el ID: ${id}`
+          mensaje: 'Miembro no encontrado.',
         });
       }
 
       return res.status(200).json({
         success: true,
         codigo: 200,
-        mensaje: 'Detalle de usuario recuperado exitosamente.',
-        data
-      });
-    } catch (error) {
-      return res.status(500).json({
-        success: false,
-        codigo: 500,
-        mensaje: 'Error al consultar detalle del usuario.',
-        detalle: error.message
+        data: perfilPublico(perfil),
       });
     }
-  }
 
-  // =========================================================================
-  // OPERACIÓN PUT / PATCH: ACTUALIZAR USUARIO (UPDATE)
-  // =========================================================================
-  if (req.method === 'PUT' || req.method === 'PATCH') {
-    try {
-      const { nombreCompleto, rol, sedeId, activo, notas } = req.body;
+    if (req.method === 'PATCH') {
+      if (!esPropio && !sesion.esDominioGlobal) {
+        return res.status(403).json({
+          success: false,
+          codigo: 403,
+          mensaje: 'No puede cambiar el PIN de otro miembro.',
+        });
+      }
 
-      // Construcción dinámica de campos a actualizar
-      const camposActualizar = {};
-      if (nombreCompleto !== undefined) camposActualizar.nombre_completo = nombreCompleto;
-      if (rol !== undefined) camposActualizar.rol = rol;
-      if (sedeId !== undefined) camposActualizar.sede_id = sedeId;
-      if (activo !== undefined) camposActualizar.activo = activo;
-      if (notas !== undefined) camposActualizar.notas = notas;
-      camposActualizar.updated_at = new Date().toISOString();
+      let cuerpo = req.body || {};
+      if (typeof cuerpo === 'string') {
+        try {
+          cuerpo = JSON.parse(cuerpo);
+        } catch {
+          cuerpo = {};
+        }
+      }
 
-      const { data, error } = await supabase
-        .from('perfiles')
-        .update(camposActualizar)
-        .eq('id', id)
-        .select(`
-          id,
-          nombre_completo,
-          telefono,
-          rol,
-          activo,
-          sede_id,
-          sedes ( id, nombre, ciudad )
-        `)
-        .single();
+      const perfil = await cambiarPin(admin, id, cuerpo.pinActual, cuerpo.pinNuevo);
+      return res.status(200).json({
+        success: true,
+        codigo: 200,
+        mensaje: 'PIN actualizado correctamente.',
+        data: perfilPublico(perfil),
+      });
+    }
 
-      if (error) throw error;
+    if (!sesion.esDominioGlobal) {
+      return res.status(403).json({
+        success: false,
+        codigo: 403,
+        mensaje: 'Esta operación requiere dominio global.',
+      });
+    }
+
+    if (req.method === 'PUT') {
+      let cuerpo = req.body || {};
+      if (typeof cuerpo === 'string') {
+        try {
+          cuerpo = JSON.parse(cuerpo);
+        } catch {
+          cuerpo = {};
+        }
+      }
+
+      const perfil = await actualizarPerfil(admin, id, cuerpo);
+      if (!perfil) {
+        return res.status(404).json({
+          success: false,
+          codigo: 404,
+          mensaje: 'Miembro no encontrado.',
+        });
+      }
 
       return res.status(200).json({
         success: true,
         codigo: 200,
-        mensaje: 'Perfil de usuario actualizado correctamente.',
-        data
-      });
-
-    } catch (error) {
-      return res.status(500).json({
-        success: false,
-        codigo: 500,
-        mensaje: 'Error al actualizar el usuario.',
-        detalle: error.message
+        mensaje: 'Perfil actualizado correctamente.',
+        data: perfilPublico(perfil),
       });
     }
-  }
 
-  // =========================================================================
-  // OPERACIÓN DELETE: ELIMINAR USUARIO (DELETE)
-  // =========================================================================
-  if (req.method === 'DELETE') {
-    try {
-      const { error } = await supabase
-        .from('perfiles')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
+    if (req.method === 'DELETE') {
+      const eliminado = await eliminarPerfil(admin, id);
+      if (!eliminado) {
+        return res.status(404).json({
+          success: false,
+          codigo: 404,
+          mensaje: 'Miembro no encontrado.',
+        });
+      }
 
       return res.status(200).json({
         success: true,
         codigo: 200,
-        mensaje: `Usuario con ID ${id} eliminado del sistema exitosamente.`
-      });
-
-    } catch (error) {
-      return res.status(500).json({
-        success: false,
-        codigo: 500,
-        mensaje: 'Error al eliminar el usuario.',
-        detalle: error.message
+        mensaje: 'Miembro desvinculado del sistema.',
       });
     }
-  }
 
-  // Método no permitido
-  return res.status(405).json({
-    success: false,
-    codigo: 405,
-    mensaje: `Método ${req.method} no permitido en esta ruta.`
-  });
+    return res.status(405).json({
+      success: false,
+      codigo: 405,
+      mensaje: 'Método no permitido en esta ruta.',
+    });
+  } catch (error) {
+    console.error('[usuarios/:id]', error?.message || error);
+    const codigo = error?.status || 500;
+    return res.status(codigo).json({
+      success: false,
+      codigo,
+      mensaje:
+        codigo === 500 ? 'Error interno del servidor.' : error.message,
+    });
+  }
 }

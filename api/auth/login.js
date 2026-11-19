@@ -1,124 +1,138 @@
-import { createClient } from '@supabase/supabase-js';
-
-// Inicialización del cliente Supabase con variables de entorno
-const supabase = createClient(
-  process.env.VITE_SUPABASE_URL || '',
-  process.env.VITE_SUPABASE_ANON_KEY || ''
-);
+import { aplicarCors, obtenerConfig } from '../../lib/server/config.js';
+import {
+  esDominioGlobal,
+  esAdministradora,
+  firmarToken,
+  limpiarIntentos,
+  registrarIntentoFallido,
+  verificarPin,
+} from '../../lib/server/seguridad.js';
+import {
+  buscarPerfilPorTelefono,
+  clienteAdmin,
+  migrarPinSiEsPlano,
+  normalizarTelefono,
+  perfilPublico,
+} from '../../lib/server/servicios.js';
 
 /**
- * API 1: AUTENTICACIÓN / LOGIN (IPO GESTIÓN)
- * Ruta: POST /api/auth/login
- * Descripción: Valida las credenciales (vía OTP WhatsApp / SMS o email) y entrega el token de sesión.
+ * POST /api/auth/login
+ * Verifica teléfono + PIN contra Supabase y emite un token firmado (HS256).
+ * La comparación del PIN ocurre siempre en el servidor.
  */
 export default async function handler(req, res) {
-  // Configuración de cabeceras CORS para permitir peticiones desde clientes web y móviles
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const config = obtenerConfig();
+  aplicarCors(req, res, config);
 
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-
-  // 1. Validar que el método HTTP sea POST
+  if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') {
-    return res.status(405).json({
-      success: false,
-      codigo: 405,
-      mensaje: 'Método no permitido. Solo se acepta POST.'
-    });
+    return res.status(405).json({ success: false, codigo: 405, mensaje: 'Método no permitido.' });
   }
 
-  const { telefono, codigo, email, password } = req.body;
-
-  try {
-    // Modalidad A: Inicio de sesión por WhatsApp / SMS OTP (Estilo IPO Gestión)
-    if (telefono && codigo) {
-      const numeroFormateado = telefono.startsWith('+') ? telefono : `+57${telefono.replace(/\s+/g, '')}`;
-
-      const { data, error } = await supabase.auth.verifyOtp({
-        phone: numeroFormateado,
-        token: codigo,
-        type: 'sms'
-      });
-
-      if (error) {
-        return res.status(401).json({
-          success: false,
-          codigo: 401,
-          mensaje: 'Código de verificación incorrecto o expirado.',
-          detalle: error.message
-        });
-      }
-
-      // Obtener perfil complementario (rol y sede)
-      const { data: perfil } = await supabase
-        .from('perfiles')
-        .select('*, sedes(nombre, ciudad)')
-        .eq('id', data.user.id)
-        .maybeSingle();
-
-      return res.status(200).json({
-        success: true,
-        codigo: 200,
-        mensaje: 'Autenticación exitosa en IPO Gestión',
-        data: {
-          tokenAcceso: data.session?.access_token,
-          tipoToken: 'Bearer',
-          expiraEn: data.session?.expires_in,
-          usuario: {
-            id: data.user.id,
-            telefono: data.user.phone,
-            nombreCompleto: perfil?.nombre_completo || 'Pastor Titular',
-            rol: perfil?.rol || 'Pastor',
-            sede: perfil?.sedes?.nombre || 'Sede Central',
-            ciudad: perfil?.sedes?.ciudad || 'Roldanillo'
-          }
-        }
-      });
+  let cuerpo = req.body || {};
+  if (typeof cuerpo === 'string') {
+    try {
+      cuerpo = JSON.parse(cuerpo);
+    } catch {
+      cuerpo = {};
     }
+  }
 
-    // Modalidad B: Inicio de sesión tradicional con Email y Contraseña (Alternativa académica)
-    if (email && password) {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password
-      });
+  const { telefono, codigo } = cuerpo;
 
-      if (error) {
-        return res.status(401).json({
-          success: false,
-          codigo: 401,
-          mensaje: 'Credenciales inválidas.',
-          detalle: error.message
-        });
-      }
-
-      return res.status(200).json({
-        success: true,
-        codigo: 200,
-        mensaje: 'Autenticación exitosa',
-        data: {
-          tokenAcceso: data.session?.access_token,
-          usuario: data.user
-        }
-      });
-    }
-
-    // Si no se proporcionaron los datos obligatorios
+  if (!telefono || !codigo) {
     return res.status(400).json({
       success: false,
       codigo: 400,
-      mensaje: 'Petición incompleta. Debe enviar { telefono, codigo } o { email, password }.'
+      mensaje: 'Se requieren { telefono, codigo }.',
     });
+  }
 
-  } catch (error) {
-    return res.status(500).json({
+  const claveIntento = normalizarTelefono(telefono) || String(telefono);
+  const estadoBloqueo = registrarIntentoFallido(claveIntento);
+  if (estadoBloqueo.bloqueado) {
+    return res.status(429).json({
       success: false,
-      codigo: 500,
-      mensaje: 'Error interno en el servidor de autenticación.',
-      detalle: error.message
+      codigo: 429,
+      mensaje: `Demasiados intentos fallidos. Intente de nuevo en ${estadoBloqueo.segundos} segundos.`,
+    });
+  }
+
+  try {
+    if (!config.sessionSecret) {
+      throw Object.assign(new Error('SESSION_SECRET no está configurado'), { status: 500 });
+    }
+
+    const admin = clienteAdmin(config);
+    const perfil = await buscarPerfilPorTelefono(admin, telefono);
+    const pinValido = Boolean(perfil && verificarPin(codigo, perfil.pin_acceso));
+
+    if (!perfil || !pinValido) {
+      const estado = registrarIntentoFallido(claveIntento);
+      return res.status(401).json({
+        success: false,
+        codigo: 401,
+        mensaje: 'Credenciales inválidas.',
+        intentosRestantes: estado.restantes,
+      });
+    }
+
+    if (perfil.activo === false) {
+      return res.status(403).json({
+        success: false,
+        codigo: 403,
+        mensaje: 'Esta cuenta está suspendida. Contacte a Administración Zonal.',
+      });
+    }
+
+    // Migración transparente de PINes históricos en texto plano.
+    await migrarPinSiEsPlano(admin, perfil, codigo);
+
+    limpiarIntentos(claveIntento);
+
+    const usuario = perfilPublico(perfil);
+    const token = firmarToken(
+      {
+        sub: usuario.id,
+        rol: usuario.rol,
+        esDominioGlobal: esDominioGlobal(usuario.rol),
+        esAdministradora: esAdministradora(usuario.rol),
+        sedeId: usuario.sede_id || null,
+        nombre: usuario.nombre_completo,
+      },
+      config.sessionSecret,
+    );
+
+    return res.status(200).json({
+      success: true,
+      codigo: 200,
+      mensaje: 'Autenticación exitosa en IPO Gestión',
+      data: {
+        tokenAcceso: token,
+        tipoToken: 'Bearer',
+        expiraEn: 8 * 60 * 60,
+        usuario: {
+          id: usuario.id,
+          telefono: usuario.telefono,
+          nombreCompleto: usuario.nombre_completo,
+          rol: usuario.rol,
+          sede: usuario.sedes?.nombre || null,
+          ciudad: usuario.sedes?.ciudad || null,
+          esDominioGlobal: usuario.esDominioGlobal,
+          esAdministradora: usuario.esAdministradora,
+          requiereCambioPin: Boolean(usuario.requiere_cambio_pin),
+        },
+      },
+    });
+  } catch (error) {
+    // No se exponen mensajes internos: solo un código seguro para soporte.
+    console.error('[auth/login]', error?.message || error);
+    const codigo = error?.status || 500;
+    return res.status(codigo).json({
+      success: false,
+      codigo,
+      mensaje:
+        codigo === 500 ? 'Error interno del servidor de autenticación.' : error.message,
     });
   }
 }
