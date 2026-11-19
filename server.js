@@ -3,16 +3,26 @@ import http from 'node:http';
 import { aplicarCors, obtenerConfig } from './lib/server/config.js';
 import { requerirSesion, verificarPin, registrarIntentoFallido, limpiarIntentos, firmarToken, esDominioGlobal, esAdministradora } from './lib/server/seguridad.js';
 import {
+  actualizarPerfil,
+  actualizarSede,
   buscarPerfilPorId,
   buscarPerfilPorTelefono,
+  cambiarPin,
   clienteAdmin,
+  crearDeber,
+  crearEvento,
   crearPerfil,
+  eliminarEvento,
   eliminarPerfil,
+  guardarEntrega,
+  listarAgenda,
+  listarDeberes,
   listarPerfiles,
+  listarSedes,
   migrarPinSiEsPlano,
   normalizarTelefono,
   perfilPublico,
-  actualizarPerfil,
+  subirSoporte,
 } from './lib/server/servicios.js';
 
 /**
@@ -28,7 +38,8 @@ function leerJSON(req) {
     let cuerpo = '';
     req.on('data', (parte) => {
       cuerpo += parte;
-      if (cuerpo.length > 1_000_000) req.destroy();
+      // Un archivo de hasta 3 MB ocupa ~4 MB en base64 dentro del JSON.
+      if (cuerpo.length > 6_000_000) req.destroy();
     });
     req.on('end', () => {
       try {
@@ -71,6 +82,15 @@ const servidor = http.createServer(async (req, res) => {
           'PUT  /api/usuarios/:id',
           'PATCH /api/usuarios/:id (cambiar PIN)',
           'DELETE /api/usuarios/:id',
+          'GET  /api/sedes',
+          'PUT  /api/sedes/:id (dominio global)',
+          'GET  /api/agenda',
+          'POST /api/agenda',
+          'DELETE /api/agenda/:id',
+          'GET  /api/deberes',
+          'POST /api/deberes (administración)',
+          'PATCH /api/entregas',
+          'POST /api/entregas/archivo',
         ],
       });
     }
@@ -150,6 +170,36 @@ const servidor = http.createServer(async (req, res) => {
       return responder(res, 200, { success: true, codigo: 200, data: { usuario: perfilPublico(perfil) } });
     }
 
+    // Solo desarrollo: emite token para la sustentación sin PINes en el bundle.
+    if (ruta === '/api/auth/demo' && req.method === 'POST') {
+      if (config.esProduccion) {
+        return responder(res, 404, { success: false, codigo: 404, mensaje: 'No encontrado.' });
+      }
+      const { telefono } = await leerJSON(req);
+      const admin = clienteAdmin(config);
+      const perfil = await buscarPerfilPorTelefono(admin, telefono);
+      if (!perfil || perfil.activo === false) {
+        return responder(res, 404, { success: false, codigo: 404, mensaje: 'Perfil de demostración no disponible.' });
+      }
+      const usuario = perfilPublico(perfil);
+      const token = firmarToken(
+        {
+          sub: usuario.id,
+          rol: usuario.rol,
+          esDominioGlobal: esDominioGlobal(usuario.rol),
+          esAdministradora: esAdministradora(usuario.rol),
+          sedeId: usuario.sede_id || null,
+          nombre: usuario.nombre_completo,
+        },
+        config.sessionSecret,
+      );
+      return responder(res, 200, {
+        success: true,
+        codigo: 200,
+        data: { tokenAcceso: token, usuario },
+      });
+    }
+
     if (ruta === '/api/usuarios') {
       const sesion = requerirSesion(req, res, config);
       if (!sesion) return;
@@ -203,6 +253,15 @@ const servidor = http.createServer(async (req, res) => {
         return responder(res, 200, { success: true, codigo: 200, data: perfilPublico(perfil) });
       }
 
+      if (req.method === 'PATCH') {
+        if (!esPropio && !sesion.esDominioGlobal) {
+          return responder(res, 403, { success: false, codigo: 403, mensaje: 'Acceso denegado.' });
+        }
+        const cuerpo = await leerJSON(req);
+        const perfil = await cambiarPin(admin, id, cuerpo.pinActual, cuerpo.pinNuevo);
+        return responder(res, 200, { success: true, codigo: 200, data: perfilPublico(perfil) });
+      }
+
       if (!sesion.esDominioGlobal) {
         return responder(res, 403, { success: false, codigo: 403, mensaje: 'Dominio global requerido.' });
       }
@@ -220,6 +279,78 @@ const servidor = http.createServer(async (req, res) => {
       }
 
       return responder(res, 405, { success: false, codigo: 405, mensaje: 'Método no permitido.' });
+    }
+
+    if (ruta === '/api/sedes' && req.method === 'GET') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      const sedes = await listarSedes(clienteAdmin(config));
+      return responder(res, 200, { success: true, codigo: 200, total: sedes.length, data: sedes });
+    }
+
+    const coincideSede = ruta.match(/^\/api\/sedes\/([^/]+)$/);
+    if (coincideSede && req.method === 'PUT') {
+      const sesion = requerirSesion(req, res, config, { global: true });
+      if (!sesion) return;
+      const sede = await actualizarSede(clienteAdmin(config), coincideSede[1], await leerJSON(req));
+      if (!sede) return responder(res, 404, { success: false, codigo: 404, mensaje: 'Sede no encontrada.' });
+      return responder(res, 200, { success: true, codigo: 200, data: sede });
+    }
+
+    if (ruta === '/api/agenda') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      const admin = clienteAdmin(config);
+
+      if (req.method === 'GET') {
+        const eventos = await listarAgenda(admin, sesion);
+        return responder(res, 200, { success: true, codigo: 200, total: eventos.length, data: eventos });
+      }
+      if (req.method === 'POST') {
+        const evento = await crearEvento(admin, sesion, await leerJSON(req));
+        return responder(res, 201, { success: true, codigo: 201, data: evento });
+      }
+      return responder(res, 405, { success: false, codigo: 405, mensaje: 'Método no permitido.' });
+    }
+
+    const coincideEvento = ruta.match(/^\/api\/agenda\/([^/]+)$/);
+    if (coincideEvento && req.method === 'DELETE') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      await eliminarEvento(clienteAdmin(config), sesion, coincideEvento[1]);
+      return responder(res, 200, { success: true, codigo: 200, mensaje: 'Actividad eliminada.' });
+    }
+
+    if (ruta === '/api/deberes') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      const admin = clienteAdmin(config);
+
+      if (req.method === 'GET') {
+        return responder(res, 200, { success: true, codigo: 200, data: await listarDeberes(admin, sesion) });
+      }
+      if (req.method === 'POST') {
+        if (!sesion.esAdministradora && !sesion.esDominioGlobal) {
+          return responder(res, 403, { success: false, codigo: 403, mensaje: 'No autorizado.' });
+        }
+        const deber = await crearDeber(admin, sesion, await leerJSON(req));
+        return responder(res, 201, { success: true, codigo: 201, data: deber });
+      }
+      return responder(res, 405, { success: false, codigo: 405, mensaje: 'Método no permitido.' });
+    }
+
+    if (ruta === '/api/entregas' && req.method === 'PATCH') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      const entrega = await guardarEntrega(clienteAdmin(config), sesion, await leerJSON(req));
+      return responder(res, 200, { success: true, codigo: 200, data: entrega });
+    }
+
+    if (ruta === '/api/entregas/archivo' && req.method === 'POST') {
+      const sesion = requerirSesion(req, res, config);
+      if (!sesion) return;
+      const resultado = await subirSoporte(clienteAdmin(config), sesion, await leerJSON(req));
+      return responder(res, 200, { success: true, codigo: 200, data: resultado });
     }
 
     return responder(res, 404, {

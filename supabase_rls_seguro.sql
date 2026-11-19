@@ -35,21 +35,13 @@ ALTER TABLE public.agenda ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deberes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.entregas_deberes ENABLE ROW LEVEL SECURITY;
 
--- 3. Los PINes nunca se guardan en texto plano: se almacena un hash scrypt.
---    Formato generado por lib/server/seguridad.js: scrypt$<salt>$<hash>
+-- 3. Revocar PINes históricos en texto plano. El repositorio NO contiene PINes
+--    (ni en claro ni como hash de un PIN conocido): el administrador los asigna
+--    desde /api/usuarios/:id (PATCH), que los hashea con scrypt.
 UPDATE public.perfiles
-SET pin_acceso = CASE telefono
-  WHEN '+57 311 387 0976' THEN 'scrypt$d46befd95b75aeadbe62063af0905f4b$7ccb71d88724fc387286c97cef90db3d721068347031342e09631f990d0716823bcfd28179754d142853abb59e99e6f16430d724a6e8147de21b8d9ddd2e9657'
-  WHEN '+57 310 427 8831' THEN 'scrypt$ed6f573907582c4af41272a7363c3c46$de898ba5bd669deb3bdec6bc504c8bff71b18717a14fd2261a450fcf14a2c697f6ed9131fa1988baa6cb39d3459e23133d33fbae89852496b2bc955e1e7a4ff8'
-  WHEN '+57 310 857 0176' THEN 'scrypt$a1618c7c5a8dcc7a1391af7a280e7d12$e5a6707a8aee2ad38fcf668ad3252cf963dbf270165f25ea89b75355aa86f0026b05374376c8dded71d07cd1d4fe1743a9724f8c2438a744dd9ec9d2f4afe851'
-  WHEN '+57 312 747 6470' THEN 'scrypt$9ec9d0c4de152311cace896a9f485782$f2dee09edb3c0464d910289d81b84ef528699c56772f802e3e9415bd4d74bb60ea4e78475638629f73706b1c9e9b95d59a5a15891d53d06888aa81f386ea7597'
-  WHEN '+57 321 643 3191' THEN 'scrypt$0843233bcf945ebcc3cb99f012068a22$1d181da7395f0967d32928825396bceff51f161efcf0f62a6d95d9ecc704d3403713b888815a1f1581d831f684e897fd21455edda92630667b0fb72d7d6fc86d'
-  ELSE NULL
-END
-WHERE pin_acceso IS NOT NULL AND pin_acceso NOT LIKE 'scrypt$%';
-
--- Los PINes no validos (sin hash) dejan de funcionar hasta ser reasignados.
-UPDATE public.perfiles SET pin_acceso = NULL WHERE pin_acceso NOT LIKE 'scrypt$%';
+SET pin_acceso = NULL,
+    requiere_cambio_pin = TRUE
+WHERE pin_acceso IS NULL OR pin_acceso NOT LIKE 'scrypt$%';
 
 -- 4. Bucket de soportes privado. El servidor emitirá URLs firmadas.
 UPDATE storage.buckets
@@ -58,10 +50,14 @@ WHERE id = 'soportes-institucionales';
 
 -- 5. Concesiones mínimas: el rol anon no necesita acceso directo a estas tablas.
 --    (RLS ya deniega; esto es defensa en profundidad.)
-REVOKE ALL ON public.perfiles FROM anon;
-REVOKE ALL ON public.agenda FROM anon;
-REVOKE ALL ON public.deberes FROM anon;
-REVOKE ALL ON public.entregas_deberes FROM anon;
-REVOKE ALL ON public.sedes FROM anon;
+REVOKE ALL ON public.perfiles FROM anon, authenticated;
+REVOKE ALL ON public.agenda FROM anon, authenticated;
+REVOKE ALL ON public.deberes FROM anon, authenticated;
+REVOKE ALL ON public.entregas_deberes FROM anon, authenticated;
+REVOKE ALL ON public.sedes FROM anon, authenticated;
 
 -- Nota: service_role mantiene todos los privilegios y no está afectado por RLS.
+--
+-- Después de aplicar esta migración, asigne PINes temporales con:
+-- PATCH /api/usuarios/:id  { "pinNuevo": "......" }  (dominio global)
+-- El servidor los hashea con scrypt y obliga al cambio en el primer ingreso.

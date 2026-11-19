@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, AlertTriangle, CircleDollarSign, Plus, Calendar, Trash2, CheckCircle2, Users, Church, ArrowRight, Smartphone } from 'lucide-react';
-import { supabase } from '../SupabaseClient';
+import { CalendarClock, AlertTriangle, CircleDollarSign, Plus, Calendar, Trash2, Users, Church, ArrowRight } from 'lucide-react';
+import { api } from '../apiClient';
 import { useAuth } from '../context/AuthContext';
+import { puedeEliminarEvento } from '../permisosAgenda';
 
 export default function Dashboard() {
   const { user, perfil } = useAuth();
@@ -19,22 +20,12 @@ export default function Dashboard() {
   const [esObligatorio, setEsObligatorio] = useState(false);
   const [mensajeForm, setMensajeForm] = useState({ tipo: '', texto: '' });
 
-  useEffect(() => {
-    obtenerAgenda();
-    obtenerEstadisticasDeberes();
-  }, [user]);
-
   const obtenerAgenda = async () => {
     try {
-      const { data, error } = await supabase
-        .from('agenda')
-        .select('*')
-        .order('fecha_inicio', { ascending: true });
-
-      if (error) throw error;
-      setEventos(data || []);
+      const respuesta = await api('/agenda');
+      setEventos(respuesta.data || []);
     } catch (error) {
-      console.error("Error cargando la agenda:", error.message);
+      console.error('Error cargando la agenda:', error.message);
     } finally {
       setCargando(false);
     }
@@ -42,30 +33,23 @@ export default function Dashboard() {
 
   const obtenerEstadisticasDeberes = async () => {
     try {
-      const { count: total, error: errTotal } = await supabase
-        .from('deberes')
-        .select('*', { count: 'exact', head: true })
-        .eq('activo', true);
-
-      if (!errTotal && total !== null) {
-        setDeberesTotales(total);
-      }
-
-      if (user?.id) {
-        const { count: completados, error: errComp } = await supabase
-          .from('entregas_deberes')
-          .select('*', { count: 'exact', head: true })
-          .eq('usuario_id', user.id)
-          .eq('estado', 'completado');
-
-        if (!errComp && completados !== null) {
-          setDeberesCompletados(completados);
-        }
-      }
-    } catch (err) {
-      console.error("Error obteniendo estadísticas:", err);
+      const respuesta = await api('/deberes');
+      const { deberes = [], entregas = [] } = respuesta.data || {};
+      setDeberesTotales(deberes.length);
+      setDeberesCompletados(
+        entregas.filter((entrega) => entrega.estado === 'completado').length,
+      );
+    } catch (error) {
+      console.error('Error obteniendo estadísticas:', error.message);
     }
   };
+
+  useEffect(() => {
+    // Carga inicial de datos desde la API: los estados se actualizan tras el await.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    obtenerAgenda();
+    obtenerEstadisticasDeberes();
+  }, [user]);
 
   const guardarEvento = async (e) => {
     e.preventDefault();
@@ -89,26 +73,17 @@ export default function Dashboard() {
       return;
     }
 
-    const uuidValido = user?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user.id)
-      ? user.id
-      : null;
-
     try {
-      const { error } = await supabase
-        .from('agenda')
-        .insert([
-          { 
-            titulo, 
-            tipo_alcance: tipoAlcance, 
-            fecha_inicio: new Date(fechaInicio).toISOString(), 
-            fecha_fin: new Date(fechaFin).toISOString(), 
-            es_obligatorio: esObligatorio,
-            usuario_id: uuidValido,
-            sede_id: perfil?.sede_id || null
-          }
-        ]);
-
-      if (error) throw error;
+      await api('/agenda', {
+        metodo: 'POST',
+        cuerpo: {
+          titulo,
+          tipoAlcance,
+          fechaInicio: new Date(fechaInicio).toISOString(),
+          fechaFin: new Date(fechaFin).toISOString(),
+          esObligatorio,
+        },
+      });
 
       setMensajeForm({ tipo: 'exito', texto: 'Evento coordinado y guardado con éxito.' });
       
@@ -130,15 +105,10 @@ export default function Dashboard() {
     if (!confirmar) return;
 
     try {
-      const { error } = await supabase
-        .from('agenda')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
+      await api(`/agenda/${id}`, { metodo: 'DELETE' });
       obtenerAgenda();
     } catch (error) {
-      alert("Error al eliminar: " + error.message);
+      alert('Error al eliminar: ' + error.message);
     }
   };
 
@@ -197,7 +167,7 @@ export default function Dashboard() {
           <div>
             <p className="text-sm font-medium text-slate-500">Eventos en agenda</p>
             <h4 className="text-2xl font-bold text-slate-800">{eventos.length}</h4>
-            <p className="text-xs text-blue-600 font-medium mt-1">Base de Datos Supabase Activa</p>
+            <p className="text-xs text-blue-600 font-medium mt-1">Sincronizado con el servidor</p>
           </div>
         </div>
 
@@ -371,7 +341,7 @@ export default function Dashboard() {
           
           <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
             {cargando ? (
-              <div className="p-6 text-center text-slate-500">Sincronizando con Supabase...</div>
+              <div className="p-6 text-center text-slate-500">Sincronizando agenda...</div>
             ) : eventos.length === 0 ? (
               <div className="p-6 text-center text-slate-500">No hay actividades programadas.</div>
             ) : (
@@ -392,13 +362,15 @@ export default function Dashboard() {
                           Obligatorio
                         </span>
                       )}
-                      <button 
-                        onClick={() => eliminarEvento(evento.id)}
-                        className="text-slate-300 hover:text-red-500 transition-colors p-1 opacity-0 group-hover:opacity-100"
-                        title="Eliminar actividad"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      {puedeEliminarEvento(evento, perfil, user) && (
+                        <button
+                          onClick={() => eliminarEvento(evento.id)}
+                          className="text-slate-300 hover:text-red-500 transition-colors p-1 opacity-0 group-hover:opacity-100"
+                          title="Eliminar actividad"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

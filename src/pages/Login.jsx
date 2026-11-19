@@ -1,25 +1,20 @@
 import { useState, useRef } from 'react';
 import {
   Lock,
-  ShieldCheck,
   ArrowRight,
   Loader2,
   CheckCircle2,
   UserCheck,
   Sparkles,
   AlertCircle,
-  Scale,
-  Building2,
-  Church,
   Eye,
   EyeOff,
   KeyRound,
   HelpCircle,
-  Smartphone,
   RefreshCw
 } from 'lucide-react';
-import { supabase } from '../SupabaseClient';
-import { useAuth, obtenerPinsLocales, guardarPinLocal } from '../context/AuthContext';
+import { api } from '../apiClient';
+import { useAuth } from '../context/AuthContext';
 
 // Icono SVG oficial de WhatsApp integrado
 const IconWhatsApp = ({ size = 20, className = "" }) => (
@@ -37,8 +32,10 @@ const IconWhatsApp = ({ size = 20, className = "" }) => (
 
 export default function Login({ onLoginSuccess }) {
   const {
-    iniciarSesionConPerfil,
+    iniciarSesion,
     iniciarSesionDemo,
+    recargarPerfil,
+    perfil,
     perfilesDisponibles,
     modoPresentacion,
     alternarModoPresentacion
@@ -87,65 +84,18 @@ export default function Login({ onLoginSuccess }) {
 
     try {
       const ultimos10 = soloDigitos.slice(-10);
-      let perfilAutorizado = null;
 
-      // 1. Buscar en la base de datos oficial en Supabase
-      try {
-        const { data, error } = await supabase
-          .from('perfiles')
-          .select('*, sedes(nombre, ciudad, departamento, tipo)')
-          .ilike('telefono', `%${ultimos10}%`)
-          .maybeSingle();
-
-        if (!error && data) {
-          perfilAutorizado = data;
-        }
-      } catch (errDb) {
-        console.warn('Verificación contra respaldo institucional activa:', errDb);
-      }
-
-      // 2. Respaldo con el directorio oficial institucional
+      // La existencia de la línea y su estado se validan en el servidor durante
+      // el login. Aquí solo conservamos el número y una etiqueta informativa.
       const plantillaLocal = perfilesDisponibles.find(
         p => p.telefono.replace(/\D/g, '').slice(-10) === ultimos10
       );
 
-      if (!perfilAutorizado && plantillaLocal) {
-        perfilAutorizado = { ...plantillaLocal };
-      } else if (perfilAutorizado && plantillaLocal) {
-        // Completar PIN por defecto si la columna aún no estaba en BD
-        if (!perfilAutorizado.pin_acceso) {
-          perfilAutorizado.pin_acceso = plantillaLocal.pin_acceso;
-        }
-      }
-
-      // 3. Revisar si Nancy o el pastor actualizaron el PIN localmente en este navegador
-      const pinsLocales = obtenerPinsLocales();
-      if (perfilAutorizado && pinsLocales[ultimos10]) {
-        perfilAutorizado = {
-          ...perfilAutorizado,
-          pin_acceso: pinsLocales[ultimos10].pin,
-          requiere_cambio_pin: pinsLocales[ultimos10].requiereCambio
-        };
-      }
-
-      // REGLA INSTITUCIONAL: Bloquear líneas no inscritas en el censo
-      if (!perfilAutorizado) {
-        setMensajeError(
-          `Línea telefónica no autorizada: El número (${telefono}) no figura en el Censo Oficial de la Misión Panamericana de Colombia.\n\nPor seguridad institucional, solo la Administración Zonal (Nancy García) puede inscribir tu línea o autorizar un nuevo número.`
-        );
-        setCargando(false);
-        return;
-      }
-
-      if (perfilAutorizado.activo === false) {
-        setMensajeError(
-          'Esta cuenta ministerial se encuentra suspendida temporalmente. Comunícate con la Administración Zonal en Pereira.'
-        );
-        setCargando(false);
-        return;
-      }
-
-      setUsuarioDetectado(perfilAutorizado);
+      setUsuarioDetectado({
+        telefono: `+57${ultimos10}`,
+        nombre_completo: plantillaLocal?.nombre_completo || 'Ministro Autorizado',
+        rol: plantillaLocal?.rol || 'Cuenta institucional',
+      });
       setPin(['', '', '', '', '', '']);
       setMensajeError('');
       setPaso(2);
@@ -213,25 +163,14 @@ export default function Login({ onLoginSuccess }) {
     setMensajeError('');
 
     try {
-      const ultimos6Telefono = (usuarioDetectado?.telefono || '').replace(/\D/g, '').slice(-6);
-      const pinEsperado = usuarioDetectado?.pin_acceso || ultimos6Telefono || '123456';
+      // El PIN se verifica siempre en el servidor; el bundle nunca lo conoce.
+      const respuesta = await iniciarSesion(
+        usuarioDetectado.telefono,
+        pinIngresado,
+        recordarDispositivo,
+      );
 
-      const esPinCorrecto = pinIngresado === pinEsperado;
-
-      if (!esPinCorrecto) {
-        const nuevosIntentos = intentosFallidos + 1;
-        setIntentosFallidos(nuevosIntentos);
-        setPin(['', '', '', '', '', '']);
-        pinRefs.current[0]?.focus();
-        setMensajeError(
-          `PIN de seguridad incorrecto (${5 - nuevosIntentos} intentos restantes). Verifica tu clave personal o solicita soporte a Administración Zonal.`
-        );
-        setCargando(false);
-        return;
-      }
-
-      // Si el usuario tiene marcado cambio de PIN obligatorio (o su PIN sigue siendo el genérico 123456), lo llevamos al Paso 3
-      if (usuarioDetectado?.requiere_cambio_pin || pinEsperado === '123456') {
+      if (respuesta?.requiereCambioPin) {
         setNuevoPin(['', '', '', '', '', '']);
         setConfirmarPin(['', '', '', '', '', '']);
         setPaso(3);
@@ -240,12 +179,23 @@ export default function Login({ onLoginSuccess }) {
         return;
       }
 
-      // Autenticación exitosa
-      iniciarSesionConPerfil(usuarioDetectado, recordarDispositivo);
       if (onLoginSuccess) onLoginSuccess();
     } catch (error) {
-      console.error('Error verificando PIN:', error);
-      setMensajeError('No se pudo validar el PIN en este momento.');
+      if (error.status === 403) {
+        setMensajeError('Esta cuenta está suspendida. Contacta a Administración Zonal.');
+      } else if (error.status === 401 || error.status === 429) {
+        const nuevosIntentos = intentosFallidos + 1;
+        setIntentosFallidos(nuevosIntentos);
+        setPin(['', '', '', '', '', '']);
+        pinRefs.current[0]?.focus();
+        setMensajeError(
+          error.status === 429
+            ? 'Demasiados intentos fallidos. Espera unos minutos antes de volver a intentar.'
+            : `PIN incorrecto (${Math.max(0, 5 - nuevosIntentos)} intentos restantes).`,
+        );
+      } else {
+        setMensajeError(error.message || 'No se pudo validar el PIN en este momento.');
+      }
     } finally {
       setCargando(false);
     }
@@ -267,8 +217,11 @@ export default function Login({ onLoginSuccess }) {
       return;
     }
 
-    if (strNuevo === '123456' || /^(\d)\1{5}$/.test(strNuevo)) {
-      setMensajeError('Por tu seguridad, elige un PIN personal distinto a 123456 o números repetidos (ej. 111111).');
+    const esSecuencia = [...strNuevo].every(
+      (digito, indice) => Number(digito) === (Number(strNuevo[0]) + indice) % 10,
+    );
+    if (esSecuencia || /^(\d)\1{5}$/.test(strNuevo)) {
+      setMensajeError('Por tu seguridad, evita secuencias obvias y números repetidos.');
       return;
     }
 
@@ -276,49 +229,37 @@ export default function Login({ onLoginSuccess }) {
     setMensajeError('');
 
     try {
-      // Actualizar en Supabase si tiene ID real
-      if (usuarioDetectado?.id && !String(usuarioDetectado.id).startsWith('perfil-') && !String(usuarioDetectado.id).startsWith('mp-')) {
-        await supabase
-          .from('perfiles')
-          .update({
-            pin_acceso: strNuevo,
-            requiere_cambio_pin: false,
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', usuarioDetectado.id);
-      }
-
-      // Guardar también en almacenamiento seguro local para persistencia inmediata
-      guardarPinLocal(usuarioDetectado.telefono, strNuevo, false);
-
-      const perfilActualizado = {
-        ...usuarioDetectado,
-        pin_acceso: strNuevo,
-        requiere_cambio_pin: false
-      };
-
-      iniciarSesionConPerfil(perfilActualizado, recordarDispositivo);
+      // El servidor hashea el PIN y valida que el anterior sea correcto.
+      await api(`/usuarios/${perfil?.id}`, {
+        metodo: 'PATCH',
+        cuerpo: { pinActual: pin.join(''), pinNuevo: strNuevo },
+      });
+      await recargarPerfil();
       if (onLoginSuccess) onLoginSuccess();
     } catch (error) {
-      console.error('Error guardando nuevo PIN:', error);
-      setMensajeError('No se pudo actualizar el PIN. Intenta nuevamente.');
+      setMensajeError(error.message || 'No se pudo actualizar el PIN. Intenta nuevamente.');
     } finally {
       setCargando(false);
     }
   };
 
-  const entrarDirectoDemo = (perfilId) => {
-    iniciarSesionDemo(perfilId);
-    if (onLoginSuccess) onLoginSuccess();
+  const entrarDirectoDemo = async (perfilId) => {
+    try {
+      await iniciarSesionDemo(perfilId);
+      if (onLoginSuccess) onLoginSuccess();
+    } catch (error) {
+      setMensajeError(error.message || 'No se pudo iniciar la demostración.');
+    }
   };
 
-  // Enlace directo al WhatsApp de Nancy García para restablecimiento de PIN o cambio de línea
-  const obtenerEnlaceSoporteNancy = () => {
-    const numNancy = '573104278831';
+  // El canal de soporte se configura por entorno; no se fija en el bundle.
+  const obtenerEnlaceSoporte = () => {
+    const numero = import.meta.env.VITE_SOPORTE_WHATSAPP;
+    if (!numero) return null;
     const nombre = usuarioDetectado?.nombre_completo || 'Pastor / Ministro';
     const tel = telefono || usuarioDetectado?.telefono || '';
-    const texto = `Paz de Cristo hermana Nancy García (Administración Zonal). Solicito apoyo para restablecer mi PIN de acceso en la plataforma IPO Gestión. Nombre: ${nombre} - Línea: ${tel}.`;
-    return `https://wa.me/${numNancy}?text=${encodeURIComponent(texto)}`;
+    const texto = `Solicito apoyo para restablecer mi PIN de acceso en IPO Gestión. Nombre: ${nombre} - Línea: ${tel}.`;
+    return `https://wa.me/${numero.replace(/\D/g, '')}?text=${encodeURIComponent(texto)}`;
   };
 
   return (
@@ -426,20 +367,22 @@ export default function Login({ onLoginSuccess }) {
               </form>
 
               {/* Soporte directo con Administración Zonal */}
-              <div className="mt-5 pt-4 border-t border-slate-100 text-center">
-                <a
-                  href={obtenerEnlaceSoporteNancy()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-emerald-700 transition-colors"
-                >
-                  <HelpCircle size={14} className="text-emerald-600" />
-                  <span>¿Cambiaste de celular o eres pastor nuevo? Contactar Administración</span>
-                </a>
-              </div>
+              {obtenerEnlaceSoporte() && (
+                <div className="mt-5 pt-4 border-t border-slate-100 text-center">
+                  <a
+                    href={obtenerEnlaceSoporte()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-emerald-700 transition-colors"
+                  >
+                    <HelpCircle size={14} className="text-emerald-600" />
+                    <span>¿Cambiaste de celular o eres pastor nuevo? Contactar Administración</span>
+                  </a>
+                </div>
+              )}
 
-              {/* PANEL DEMOSTRACIÓN DIRECTIVA (Oculto en producción, visible solo si se activa Modo Presentación) */}
-              {modoPresentacion && (
+              {/* PANEL DEMOSTRACIÓN: solo existe en builds de desarrollo */}
+              {import.meta.env.DEV && modoPresentacion && (
                 <div className="mt-5 pt-4 border-t border-dashed border-amber-300 bg-amber-50/50 -mx-7 -mb-7 p-6 space-y-2">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1">
@@ -456,65 +399,27 @@ export default function Login({ onLoginSuccess }) {
                   </div>
 
                   <p className="text-[11px] text-amber-800/90 leading-snug mb-2">
-                    Accesos rápidos y credenciales de prueba para sustentación ante la Junta Directiva:
+                    Accesos rápidos para sustentación. El servidor emite un token de demostración;
+                    no hay PINes escritos en el código.
                   </p>
 
                   <div className="space-y-1.5">
-                    <button
-                      type="button"
-                      onClick={() => entrarDirectoDemo('perfil-nancy-garcia')}
-                      className="w-full py-2 px-3 bg-white hover:bg-amber-100 text-amber-950 rounded-xl text-xs font-bold transition-all border border-amber-200 flex items-center justify-between shadow-2xs cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Building2 size={14} className="text-amber-700" />
-                        Nancy García (310 427 8831)
-                      </span>
-                      <span className="text-[10px] bg-amber-100 px-2 py-0.5 rounded-full font-bold text-amber-900">
-                        PIN: 427883
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => entrarDirectoDemo('perfil-elizabeth-nieto')}
-                      className="w-full py-2 px-3 bg-white hover:bg-purple-50 text-purple-950 rounded-xl text-xs font-bold transition-all border border-purple-200 flex items-center justify-between shadow-2xs cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Scale size={14} className="text-purple-700" />
-                        Dra. Elizabeth Nieto (312 747 6470)
-                      </span>
-                      <span className="text-[10px] bg-purple-100 px-2 py-0.5 rounded-full font-bold text-purple-900">
-                        PIN: 747647
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => entrarDirectoDemo('perfil-gabriel-gonzalez')}
-                      className="w-full py-2 px-3 bg-white hover:bg-blue-50 text-blue-950 rounded-xl text-xs font-bold transition-all border border-blue-200 flex items-center justify-between shadow-2xs cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Church size={14} className="text-blue-700" />
-                        Gabriel González (310 857 0176)
-                      </span>
-                      <span className="text-[10px] bg-blue-100 px-2 py-0.5 rounded-full font-bold text-blue-900">
-                        PIN: 857017
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => entrarDirectoDemo('perfil-jose-arcila')}
-                      className="w-full py-2 px-3 bg-white hover:bg-emerald-50 text-emerald-950 rounded-xl text-xs font-bold transition-all border border-emerald-200 flex items-center justify-between shadow-2xs cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2">
-                        <UserCheck size={14} className="text-emerald-700" />
-                        Pastor José Arcila (311 387 0976)
-                      </span>
-                      <span className="text-[10px] bg-emerald-100 px-2 py-0.5 rounded-full font-bold text-emerald-900">
-                        PIN: 387097
-                      </span>
-                    </button>
+                    {perfilesDisponibles.map((perfilDemo) => (
+                      <button
+                        key={perfilDemo.id}
+                        type="button"
+                        onClick={() => entrarDirectoDemo(perfilDemo.id)}
+                        className="w-full py-2 px-3 bg-white hover:bg-amber-100 text-amber-950 rounded-xl text-xs font-bold transition-all border border-amber-200 flex items-center justify-between shadow-2xs cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          <UserCheck size={14} className="text-amber-700" />
+                          {perfilDemo.nombre_completo}
+                        </span>
+                        <span className="text-[10px] bg-amber-100 px-2 py-0.5 rounded-full font-bold text-amber-900">
+                          Entrar
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
@@ -603,15 +508,17 @@ export default function Login({ onLoginSuccess }) {
                     ← Cambiar celular
                   </button>
 
-                  <a
-                    href={obtenerEnlaceSoporteNancy()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-bold text-emerald-600 hover:text-emerald-800 flex items-center gap-1"
-                  >
-                    <IconWhatsApp size={13} />
-                    <span>¿Olvidaste tu PIN?</span>
-                  </a>
+                  {obtenerEnlaceSoporte() && (
+                    <a
+                      href={obtenerEnlaceSoporte()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-bold text-emerald-600 hover:text-emerald-800 flex items-center gap-1"
+                    >
+                      <IconWhatsApp size={13} />
+                      <span>¿Olvidaste tu PIN?</span>
+                    </a>
+                  )}
                 </div>
               </form>
             </div>
@@ -707,14 +614,16 @@ export default function Login({ onLoginSuccess }) {
             <Lock size={11} />
             Misión Panamericana · Auditoría Central
           </p>
-          <button
-            type="button"
-            onClick={() => alternarModoPresentacion(!modoPresentacion)}
-            className="text-[10px] font-semibold text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-            title="Activar/Desactivar panel de sustentación directiva"
-          >
-            {modoPresentacion ? 'Modo Producción' : 'Modo Sustentación'}
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              onClick={() => alternarModoPresentacion(!modoPresentacion)}
+              className="text-[10px] font-semibold text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+              title="Activar/Desactivar panel de sustentación (solo desarrollo)"
+            >
+              {modoPresentacion ? 'Modo Producción' : 'Modo Sustentación'}
+            </button>
+          )}
         </div>
       </div>
     </div>

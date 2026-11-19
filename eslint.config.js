@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(['dist', '.vercel']),
   {
     files: ['**/*.{js,jsx}'],
     extends: [
@@ -17,6 +17,11 @@ export default defineConfig([
       globals: globals.browser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
+  },
+  {
+    // Un módulo de contexto exporta el provider, el hook y constantes compartidas.
+    files: ['src/context/AuthContext.jsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
   },
   {
     files: ['server.js', 'api/**/*.js', 'lib/**/*.js', 'probar-apis.js'],

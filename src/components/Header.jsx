@@ -100,8 +100,8 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
           <img src="/logo-ipo.png" alt="Logo IPO" className="w-8 h-8 rounded-lg object-contain bg-white sm:hidden border border-slate-200" />
         </div>
 
-        {/* BOTÓN EXCLUSIVO PARA EL DESARROLLADOR Y PASTOR (Alternar entre Dominio Global y Vista de Pastor Local) */}
-        {perfil?.esSuperAdmin && (
+        {/* BOTÓN EXCLUSIVO DE DESARROLLO (no existe en producción) */}
+        {import.meta.env.DEV && perfil?.esSuperAdmin && (
           <button
             type="button"
             onClick={alternarVistaPastorDesarrollador}
@@ -126,8 +126,8 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
           </button>
         )}
 
-        {/* SELECTOR RÁPIDO DE ROLES (VISIBLE SOLO EN MODO SUSTENTACIÓN DIRECTIVA) */}
-        {modoPresentacion && perfilesDisponibles && perfilesDisponibles.length > 0 && (
+        {/* SELECTOR RÁPIDO DE ROLES (SOLO DESARROLLO) */}
+        {import.meta.env.DEV && modoPresentacion && perfilesDisponibles?.length > 0 && (
           <div className="hidden xl:flex items-center gap-2 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl text-xs ml-2">
             <Users size={14} className="text-amber-700 shrink-0" />
             <span className="text-amber-800 font-semibold">Vista Directiva:</span>
@@ -267,21 +267,23 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
                   <Settings size={16} />
                   <span>Jurisdicción y Sedes</span>
                 </div>
-                <div
-                  className="flex items-center justify-between p-2 hover:bg-amber-50 rounded-lg cursor-pointer text-xs text-slate-600 transition-colors"
-                  onClick={() => {
-                    alternarModoPresentacion(!modoPresentacion);
-                    setMenuPerfilAbierto(false);
-                  }}
-                >
-                  <span className="flex items-center gap-2">
-                    <Users size={15} className="text-amber-600" />
-                    <span>Modo Sustentación</span>
-                  </span>
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${modoPresentacion ? 'bg-amber-200 text-amber-900' : 'bg-slate-100 text-slate-500'}`}>
-                    {modoPresentacion ? 'ACTIVO' : 'OFF'}
-                  </span>
-                </div>
+                {import.meta.env.DEV && (
+                  <div
+                    className="flex items-center justify-between p-2 hover:bg-amber-50 rounded-lg cursor-pointer text-xs text-slate-600 transition-colors"
+                    onClick={() => {
+                      alternarModoPresentacion(!modoPresentacion);
+                      setMenuPerfilAbierto(false);
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Users size={15} className="text-amber-600" />
+                      <span>Modo Sustentación</span>
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${modoPresentacion ? 'bg-amber-200 text-amber-900' : 'bg-slate-100 text-slate-500'}`}>
+                      {modoPresentacion ? 'ACTIVO' : 'OFF'}
+                    </span>
+                  </div>
+                )}
                 <div className="border-t border-slate-100 my-1"></div>
                 <div
                   onClick={cerrarSesion}

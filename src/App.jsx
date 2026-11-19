@@ -9,9 +9,9 @@ import Login from './pages/Login';
 import { Loader2, ShieldCheck } from 'lucide-react';
 
 function ContenidoApp() {
-  const { session, cargando } = useAuth();
+  const { session, perfil, cargando } = useAuth();
 
-  // Pantalla de carga mientras Supabase verifica localStorage y tokens de acceso
+  // Pantalla de carga mientras el servidor valida el token de acceso
   if (cargando) {
     return (
       <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-white p-4">
@@ -27,12 +27,12 @@ function ContenidoApp() {
     );
   }
 
-  // Si no hay sesión válida, mostramos el login por WhatsApp
+  // Si no hay sesión válida, mostramos el acceso institucional
   if (!session) {
     return <Login />;
   }
 
-  // Si hay sesión activa en Supabase, mostramos la plataforma completa
+  // Sesión verificada por token firmado; las pantallas de gestión exigen permisos.
   return (
     <BrowserRouter>
       <Routes>
@@ -40,7 +40,10 @@ function ContenidoApp() {
           <Route index element={<Dashboard />} />
           <Route path="agenda" element={<MiAgenda />} />
           <Route path="deberes" element={<MisDeberes />} />
-          <Route path="registro" element={<RegistroPastor />} />
+          <Route
+            path="registro"
+            element={perfil?.esDominioGlobal ? <RegistroPastor /> : <Navigate to="/" replace />}
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

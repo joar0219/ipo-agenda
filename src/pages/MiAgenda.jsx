@@ -7,14 +7,12 @@ import {
   X,
   AlertCircle,
   CheckCircle2,
-  User,
-  Church,
-  Globe,
   Trash2,
   Filter
 } from 'lucide-react';
-import { supabase } from '../SupabaseClient';
+import { api } from '../apiClient';
 import { useAuth } from '../context/AuthContext';
+import { esEventoGlobal, puedeEliminarEvento } from '../permisosAgenda';
 
 import 'react-big-calendar/lib/css/react-big-calendar.css';
 
@@ -30,7 +28,6 @@ const localizer = dateFnsLocalizer({
 export default function MiAgenda() {
   const { user, perfil } = useAuth();
   const [eventos, setEventos] = useState([]);
-  const [cargando, setCargando] = useState(false);
   const [filtroAlcance, setFiltroAlcance] = useState('Todos');
 
   // Estados para el Modal de Nuevo Evento
@@ -46,55 +43,29 @@ export default function MiAgenda() {
 
   const cargarAgenda = async () => {
     try {
-      setCargando(true);
-      const { data, error } = await supabase
-        .from('agenda')
-        .select('*')
-        .order('fecha_inicio', { ascending: true });
+      // El servidor ya aplica el filtro de dominio; aquí solo se formatea.
+      const respuesta = await api('/agenda');
+      const eventosFormateados = (respuesta.data || []).map((evento) => ({
+        id: evento.id,
+        title: evento.titulo,
+        descripcion: evento.descripcion || '',
+        start: new Date(evento.fecha_inicio),
+        end: new Date(evento.fecha_fin),
+        tipo_alcance: evento.tipo_alcance,
+        es_obligatorio: evento.es_obligatorio,
+        usuario_id: evento.usuario_id,
+        sede_id: evento.sede_id,
+      }));
 
-      if (error) throw error;
-
-      if (data) {
-        // Filtrar según el dominio del usuario:
-        // - Nivel IPO (Nacional_IPO, Zonal): visible para todos los registrados.
-        // - Eclesial / Local: visible para su comunidad y para el Dominio Global.
-        // - Personal: privado del pastor que lo creó (salvo que no tenga usuario_id asignado).
-        const miId = user?.id && !String(user.id).startsWith('perfil-') ? user.id : null;
-
-        const filtradosDominio = data.filter((ev) => {
-          if (ev.tipo_alcance === 'Nacional_IPO' || ev.tipo_alcance === 'Zonal') return true;
-          if (ev.tipo_alcance === 'Personal') {
-            if (!ev.usuario_id || !miId) return true;
-            return ev.usuario_id === miId;
-          }
-          // Eclesial / Local
-          if (perfil?.esDominioGlobal) return true;
-          if (!ev.sede_id || !perfil?.sede_id) return true;
-          return ev.sede_id === perfil.sede_id;
-        });
-
-        const eventosFormateados = filtradosDominio.map((evento) => ({
-          id: evento.id,
-          title: evento.titulo,
-          descripcion: evento.descripcion || '',
-          start: new Date(evento.fecha_inicio),
-          end: new Date(evento.fecha_fin),
-          tipo_alcance: evento.tipo_alcance,
-          es_obligatorio: evento.es_obligatorio,
-          usuario_id: evento.usuario_id,
-          sede_id: evento.sede_id
-        }));
-
-        setEventos(eventosFormateados);
-      }
+      setEventos(eventosFormateados);
     } catch (error) {
-      console.error("Error al descargar la agenda:", error.message);
-    } finally {
-      setCargando(false);
+      console.error('Error al descargar la agenda:', error.message);
     }
   };
 
   useEffect(() => {
+    // La API es la fuente de verdad; el filtro de dominio se aplica en servidor.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     cargarAgenda();
   }, [user, perfil]);
 
@@ -143,44 +114,34 @@ export default function MiAgenda() {
       fechaFin.setTime(fechaInicio.getTime() + 2 * 60 * 60 * 1000);
     }
 
-    const uuidValido = user?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user.id)
-      ? user.id
-      : null;
-
     try {
-      const { data, error } = await supabase
-        .from('agenda')
-        .insert([
-          {
-            titulo: nuevoTitulo,
-            descripcion: nuevaDescripcion || null,
-            fecha_inicio: fechaInicio.toISOString(),
-            fecha_fin: fechaFin.toISOString(),
-            tipo_alcance: nuevoAlcance,
-            es_obligatorio: nuevoAlcance === 'Personal' ? false : esObligatorio,
-            usuario_id: uuidValido,
-            sede_id: perfil?.sede_id || null
-          }
-        ])
-        .select();
+      const respuesta = await api('/agenda', {
+        metodo: 'POST',
+        cuerpo: {
+          titulo: nuevoTitulo,
+          descripcion: nuevaDescripcion,
+          fechaInicio: fechaInicio.toISOString(),
+          fechaFin: fechaFin.toISOString(),
+          tipoAlcance: nuevoAlcance,
+          esObligatorio,
+        },
+      });
+      const guardado = respuesta.data;
 
-      if (error) throw error;
-
-      if (data && data.length > 0) {
-        const guardado = data[0];
-        setEventos(prev => [
-          ...prev,
-          {
-            id: guardado.id,
-            title: guardado.titulo,
-            descripcion: guardado.descripcion || '',
-            start: new Date(guardado.fecha_inicio),
-            end: new Date(guardado.fecha_fin),
-            tipo_alcance: guardado.tipo_alcance,
-            es_obligatorio: guardado.es_obligatorio
-          }
-        ]);
-      }
+      setEventos(prev => [
+        ...prev,
+        {
+          id: guardado.id,
+          title: guardado.titulo,
+          descripcion: guardado.descripcion || '',
+          start: new Date(guardado.fecha_inicio),
+          end: new Date(guardado.fecha_fin),
+          tipo_alcance: guardado.tipo_alcance,
+          es_obligatorio: guardado.es_obligatorio,
+          usuario_id: guardado.usuario_id,
+          sede_id: guardado.sede_id,
+        }
+      ]);
 
       setModalAbierto(false);
       setNuevoTitulo('');
@@ -194,9 +155,12 @@ export default function MiAgenda() {
   };
 
   const eliminarEvento = async (evento) => {
-    const esGlobal = evento.tipo_alcance === 'Nacional_IPO' || evento.tipo_alcance === 'Zonal';
-    if (esGlobal && !perfil?.esDominioGlobal) {
+    if (esEventoGlobal(evento) && !perfil?.esDominioGlobal) {
       alert('Este evento es de nivel institucional IPO. Solo la Directiva o Administración Global puede eliminarlo.');
+      return;
+    }
+    if (!puedeEliminarEvento(evento, perfil, user)) {
+      alert('Solo el creador de la actividad o el dominio global puede eliminarla.');
       return;
     }
 
@@ -204,8 +168,7 @@ export default function MiAgenda() {
     if (!confirmar) return;
 
     try {
-      const { error } = await supabase.from('agenda').delete().eq('id', evento.id);
-      if (error) throw error;
+      await api(`/agenda/${evento.id}`, { metodo: 'DELETE' });
       setEventos(prev => prev.filter(ev => ev.id !== evento.id));
       setEventoDetalle(null);
     } catch (error) {
@@ -523,14 +486,16 @@ export default function MiAgenda() {
                 </p>
               </div>
               <div className="pt-4 border-t border-slate-100 flex justify-between">
-                <button
-                  type="button"
-                  onClick={() => eliminarEvento(eventoDetalle)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  <Trash2 size={14} />
-                  Eliminar Actividad
-                </button>
+                {puedeEliminarEvento(eventoDetalle, perfil, user) && (
+                  <button
+                    type="button"
+                    onClick={() => eliminarEvento(eventoDetalle)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                    Eliminar Actividad
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setEventoDetalle(null)}

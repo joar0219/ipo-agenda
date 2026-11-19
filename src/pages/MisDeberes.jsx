@@ -11,7 +11,6 @@ import {
   Loader2, 
   RefreshCw,
   ExternalLink,
-  ShieldAlert,
   Building,
   Plus,
   Send,
@@ -19,7 +18,7 @@ import {
   Compass,
   CheckCheck
 } from 'lucide-react';
-import { supabase } from '../SupabaseClient';
+import { api } from '../apiClient';
 import { useAuth } from '../context/AuthContext';
 
 export default function MisDeberes() {
@@ -42,107 +41,99 @@ export default function MisDeberes() {
   // Filtro de departamento para la auditoría de la Zona Sur-Occidente
   const [filtroDpto, setFiltroDpto] = useState('Todos');
 
-  // Datos reales de auditoría para las sedes oficiales registradas (Sin registros ficticios)
+  // El estado real se completa con las entregas devueltas por el servidor.
   const [auditoriaSedes, setAuditoriaSedes] = useState([
     {
       id: 1,
-      sede: "Sede Central Roldanillo",
-      departamento: "Valle del Cauca",
-      pastor: "José Orlando Arcila",
-      telefono: "+57 311 387 0976",
-      informe: "Informe Financiero Mensual",
-      estado: "Entregado",
-      fechaEntrega: "2026-10-22",
-      soporteUrl: "https://edbbhvfdocttghcpvxhu.supabase.co/storage/v1/object/public/soportes-institucionales/ejemplo_balance_roldanillo.pdf"
+      sede: 'Sede Central Roldanillo',
+      departamento: 'Valle del Cauca',
+      pastor: 'José Orlando Arcila',
+      telefono: '+57 311 387 0976',
+      informe: 'Informe Financiero Mensual',
+      estado: 'Pendiente',
+      fechaEntrega: null,
+      soporteUrl: null,
     },
     {
       id: 2,
-      sede: "Presbiterio Central Pereira",
-      departamento: "Risaralda",
-      pastor: "Gabriel González (Presbítero)",
-      telefono: "+57 310 857 0176",
-      informe: "Informe Financiero Mensual",
-      estado: "Entregado",
-      fechaEntrega: "2026-10-21",
-      soporteUrl: "https://edbbhvfdocttghcpvxhu.supabase.co/storage/v1/object/public/soportes-institucionales/ejemplo_balance_pereira.pdf"
-    }
+      sede: 'Presbiterio Central Pereira',
+      departamento: 'Risaralda',
+      pastor: 'Gabriel González (Presbítero)',
+      telefono: '+57 310 857 0176',
+      informe: 'Informe Financiero Mensual',
+      estado: 'Pendiente',
+      fechaEntrega: null,
+      soporteUrl: null,
+    },
   ]);
-
-  useEffect(() => {
-    setVistaActiva(perfil?.esAdministradora ? 'auditoria' : 'mis-deberes');
-  }, [perfil?.esAdministradora]);
-
-  useEffect(() => {
-    cargarDeberes();
-  }, [user, perfil]);
 
   const cargarDeberes = async () => {
     try {
       setCargando(true);
-      
-      const { data: deberesData, error: errDeberes } = await supabase
-        .from('deberes')
-        .select('*')
-        .eq('activo', true)
-        .order('fecha_limite', { ascending: true });
 
-      if (errDeberes) throw errDeberes;
+      const respuesta = await api('/deberes');
+      const { deberes = [], entregas = [] } = respuesta.data || {};
 
-      let entregasMap = {};
-      // Consultar entregas en Supabase (y cruzarlas tanto para el pastor actual como para la tabla de auditoría de Nancy)
-      const { data: todasEntregas } = await supabase
-        .from('entregas_deberes')
-        .select('*, perfiles(nombre_completo, telefono)');
-
-      if (todasEntregas) {
-        todasEntregas.forEach(e => {
-          if (user?.id && e.usuario_id === user.id) {
-            entregasMap[e.deber_id] = e;
-          }
-        });
-
-        // Actualizar tabla de auditoría zonal en tiempo real si algún pastor radicó soporte
-        setAuditoriaSedes(prev => prev.map(fila => {
-          const digitosFila = (fila.telefono || '').replace(/\D/g, '').slice(-10);
-          const entregaPastor = todasEntregas.find(e => {
-            const digitosEntrega = (e.perfiles?.telefono || '').replace(/\D/g, '').slice(-10);
-            return digitosEntrega && digitosEntrega === digitosFila && e.estado === 'completado';
-          });
-          if (entregaPastor) {
-            return {
-              ...fila,
-              estado: 'Entregado',
-              fechaEntrega: entregaPastor.fecha_entrega ? entregaPastor.fecha_entrega.slice(0, 10) : new Date().toISOString().slice(0, 10),
-              soporteUrl: entregaPastor.archivo_url || fila.soporteUrl
-            };
-          }
-          return fila;
-        }));
-      }
-
-      const tareasFusionadas = (deberesData || []).map(d => {
-        const miEntrega = entregasMap[d.id];
-        return {
-          id: d.id,
-          titulo: d.titulo,
-          descripcion: d.descripcion,
-          asignadoPor: d.asignado_por || 'Directiva Zonal IPO',
-          fechaLimite: d.fecha_limite,
-          prioridad: d.prioridad || 'MEDIA',
-          requiereAdjunto: Boolean(d.requiere_adjunto),
-          estado: miEntrega?.estado === 'completado' ? 'completado' : 'pendiente',
-          archivoUrl: miEntrega?.archivo_url || null,
-          fechaEntrega: miEntrega?.fecha_entrega || null
-        };
+      const entregasMap = {};
+      entregas.forEach((entrega) => {
+        if (entrega.usuario_id === user?.id) {
+          entregasMap[entrega.deber_id] = entrega;
+        }
       });
 
-      setTareas(tareasFusionadas);
+      // Auditoría zonal: el servidor devuelve las entregas de todos los perfiles.
+      setAuditoriaSedes(prev => prev.map(fila => {
+        const digitosFila = (fila.telefono || '').replace(/\D/g, '').slice(-10);
+        const entregaPastor = entregas.find(e => {
+          const digitosEntrega = (e.perfiles?.telefono || '').replace(/\D/g, '').slice(-10);
+          return digitosEntrega && digitosEntrega === digitosFila && e.estado === 'completado';
+        });
+        if (entregaPastor) {
+          return {
+            ...fila,
+            estado: 'Entregado',
+            fechaEntrega: entregaPastor.fecha_entrega
+              ? entregaPastor.fecha_entrega.slice(0, 10)
+              : new Date().toISOString().slice(0, 10),
+            soporteUrl: entregaPastor.archivo_url || fila.soporteUrl,
+          };
+        }
+        return fila;
+      }));
+
+      setTareas(deberes.map((deber) => {
+        const miEntrega = entregasMap[deber.id];
+        return {
+          id: deber.id,
+          titulo: deber.titulo,
+          descripcion: deber.descripcion,
+          asignadoPor: deber.asignado_por || 'Directiva Zonal IPO',
+          fechaLimite: deber.fecha_limite,
+          prioridad: deber.prioridad || 'MEDIA',
+          requiereAdjunto: Boolean(deber.requiere_adjunto),
+          estado: miEntrega?.estado === 'completado' ? 'completado' : 'pendiente',
+          archivoUrl: miEntrega?.archivo_url || null,
+          fechaEntrega: miEntrega?.fecha_entrega || null,
+        };
+      }));
     } catch (error) {
-      console.error('Error al cargar deberes:', error);
+      console.error('Error al cargar deberes:', error.message);
     } finally {
       setCargando(false);
     }
   };
+
+  useEffect(() => {
+    // La vista por defecto depende del rol real recibido en el perfil.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setVistaActiva(perfil?.esAdministradora ? 'auditoria' : 'mis-deberes');
+  }, [perfil?.esAdministradora]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    cargarDeberes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, perfil]);
 
   const alternarEstado = async (id) => {
     const tareaActual = tareas.find(t => t.id === id);
@@ -152,16 +143,10 @@ export default function MisDeberes() {
     setProcesandoId(id);
 
     try {
-      if (user?.id) {
-        await supabase
-          .from('entregas_deberes')
-          .upsert({
-            deber_id: id,
-            usuario_id: user.id,
-            estado: nuevoEstado,
-            fecha_entrega: nuevoEstado === 'completado' ? new Date().toISOString() : null
-          }, { onConflict: 'deber_id,usuario_id' });
-      }
+      await api('/entregas', {
+        metodo: 'PATCH',
+        cuerpo: { deberId: id, estado: nuevoEstado },
+      });
 
       setTareas(prev => prev.map(t => t.id === id ? { ...t, estado: nuevoEstado } : t));
     } catch (error) {
@@ -176,71 +161,59 @@ export default function MisDeberes() {
     input.type = 'file';
     input.accept = '.pdf,image/png,image/jpeg,image/webp';
     input.onchange = async (e) => {
-      const archivo = e.target.files[0];
+      const archivo = e.target.files?.[0];
       if (!archivo) return;
 
+      if (archivo.size > 3 * 1024 * 1024) {
+        alert('El soporte no debe superar 3 MB.');
+        return;
+      }
+
       setSubiendoId(tarea.id);
-
       try {
-        let publicUrl = null;
-        if (user?.id) {
-          const extension = archivo.name.split('.').pop();
-          const rutaLimpia = `${user.id}/${tarea.id}_${Date.now()}.${extension}`;
+        const contenidoBase64 = await new Promise((resolve, reject) => {
+          const lector = new FileReader();
+          lector.onload = () => resolve(String(lector.result).split(',')[1] || '');
+          lector.onerror = () => reject(new Error('No se pudo leer el archivo.'));
+          lector.readAsDataURL(archivo);
+        });
 
-          const { error: errUpload } = await supabase.storage
-            .from('soportes-institucionales')
-            .upload(rutaLimpia, archivo, { cacheControl: '3600', upsert: true });
+        // MIME, tamaño y extensión se validan de nuevo en el servidor.
+        const respuesta = await api('/entregas/archivo', {
+          metodo: 'POST',
+          cuerpo: {
+            deberId: tarea.id,
+            archivo: {
+              nombre: archivo.name,
+              tipo: archivo.type,
+              contenidoBase64,
+            },
+          },
+        });
+        const urlFirmada = respuesta.data?.url || null;
+        const ahora = new Date().toISOString();
 
-          if (!errUpload) {
-            const { data } = supabase.storage.from('soportes-institucionales').getPublicUrl(rutaLimpia);
-            publicUrl = data.publicUrl;
-
-            await supabase.from('entregas_deberes').upsert({
-              deber_id: tarea.id,
-              usuario_id: user.id,
-              estado: 'completado',
-              archivo_url: publicUrl,
-              fecha_entrega: new Date().toISOString()
-            }, { onConflict: 'deber_id,usuario_id' });
-          } else {
-            console.warn('Aviso de almacenamiento en Supabase Storage:', errUpload.message);
-            // Si el bucket está en creación o en modo local, creamos un blob URL visible en el navegador
-            try {
-              publicUrl = URL.createObjectURL(archivo);
-            } catch (errBlob) {
-              publicUrl = null;
-            }
-          }
-        } else {
-          try {
-            publicUrl = URL.createObjectURL(archivo);
-          } catch (errBlob) {
-            publicUrl = null;
-          }
-        }
-
-        setTareas(prev => prev.map(t => t.id === tarea.id ? { 
-          ...t, 
-          estado: 'completado', 
-          archivoUrl: publicUrl || "https://ejemplo-soporte-institucional.pdf",
-          fechaEntrega: new Date().toISOString()
+        setTareas(prev => prev.map(t => t.id === tarea.id ? {
+          ...t,
+          estado: 'completado',
+          archivoUrl: urlFirmada,
+          fechaEntrega: ahora,
         } : t));
 
-        // Sincronizar de inmediato en la tabla de Auditoría Zonal para la sede del pastor actual
         const telActual = (perfil?.telefono || '').replace(/\D/g, '').slice(-10);
         setAuditoriaSedes(prev => prev.map(s => {
           if ((s.telefono || '').replace(/\D/g, '').slice(-10) === telActual) {
             return {
               ...s,
               estado: 'Entregado',
-              fechaEntrega: new Date().toISOString().slice(0, 10),
-              soporteUrl: publicUrl || "https://ejemplo-soporte-institucional.pdf"
+              fechaEntrega: ahora.slice(0, 10),
+              soporteUrl: urlFirmada,
             };
           }
           return s;
         }));
 
-        alert(`¡Soporte "${archivo.name}" radicado con éxito ante la administración zonal de Nancy García!`);
+        alert(`Soporte "${archivo.name}" radicado con éxito ante la administración zonal.`);
       } catch (error) {
         alert('Error al radicar el soporte: ' + error.message);
       } finally {
@@ -257,24 +230,18 @@ export default function MisDeberes() {
 
     setGuardandoDeber(true);
     try {
-      const { data, error } = await supabase
-        .from('deberes')
-        .insert([{
+      await api('/deberes', {
+        metodo: 'POST',
+        cuerpo: {
           titulo: nuevoTitulo,
           descripcion: nuevaDescripcion || 'Instrucción emitida por la Administración Zonal Sur-Occidente.',
-          asignado_por: `${perfil?.nombre_completo} (Administración Zonal)`,
-          rol_destino: 'Pastor',
-          fecha_limite: nuevaFechaLimite,
+          fechaLimite: nuevaFechaLimite,
           prioridad: nuevaPrioridad,
-          requiere_adjunto: nuevoRequiereAdjunto,
-          activo: true
-        }])
-        .select()
-        .single();
+          requiereAdjunto: nuevoRequiereAdjunto,
+        },
+      });
 
-      if (error) throw error;
-
-      alert("¡Deber institucional emitido con éxito a todas las sedes de la Zona Sur-Occidente!");
+      alert('Deber institucional emitido con éxito a todas las sedes de la Zona Sur-Occidente.');
       setModalNuevoDeber(false);
       setNuevoTitulo('');
       setNuevaDescripcion('');

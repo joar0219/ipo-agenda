@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, CalendarDays, CheckSquare, Users, MapPin, Church, X, Compass, ShieldCheck } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, CheckSquare, Users, MapPin, X, Compass, ShieldCheck } from 'lucide-react';
 
 export default function Sidebar({ usuarioActual, sidebarAbierto, setSidebarAbierto }) {
   const clasesMenu = ({ isActive }) =>

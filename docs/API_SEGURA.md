@@ -36,17 +36,31 @@ El PIN **nunca** se compara ni se almacena en el navegador. La respuesta de logi
 |---|---|---|---|
 | `POST` | `/api/auth/login` | Pública (con rate limit) | Verifica PIN y emite token |
 | `GET` | `/api/auth/me` | Token | Perfil vigente del usuario |
+| `POST` | `/api/auth/demo` | **Solo desarrollo** (404 en producción) | Token de sustentación sin PINes en el bundle |
 | `GET` | `/api/usuarios` | Token | Directorio, sin `pin_acceso` |
 | `POST` | `/api/usuarios` | Dominio global | Alta; PIN hashear y se devuelve una vez |
 | `GET` | `/api/usuarios/:id` | Propietario o dominio global | Detalle |
 | `PUT` | `/api/usuarios/:id` | Dominio global | Editar perfil/rol |
 | `PATCH` | `/api/usuarios/:id` | Propietario (PIN actual) o global | Cambiar PIN |
 | `DELETE` | `/api/usuarios/:id` | Dominio global | Desvincular miembro |
+| `GET` | `/api/sedes` | Token | Catálogo de congregaciones |
+| `PUT` | `/api/sedes/:id` | Dominio global | Dirección y horarios |
+| `GET` | `/api/agenda` | Token | Agenda ya filtrada por dominio/sede/usuario |
+| `POST` | `/api/agenda` | Token (identidad del token) | Alta de actividad |
+| `DELETE` | `/api/agenda/:id` | Creador o dominio global | Baja de actividad |
+| `GET` | `/api/deberes` | Token | Deberes y entregas visibles para la sesión |
+| `POST` | `/api/deberes` | Administración o dominio global | Emitir deber |
+| `PATCH` | `/api/entregas` | Token (propietario) | Marcar pendiente/completado |
+| `POST` | `/api/entregas/archivo` | Token (propietario) | Soporte en bucket privado + URL firmada |
+
+`VITE_API_BASE_URL` solo se usa en desarrollo (por defecto `http://localhost:3000`,
+arrancable con `npm run api`). En producción el frontend llama a `/api` del mismo
+origen. Sin `ALLOWED_ORIGIN`, producción no emite cabeceras CORS.
 
 ## Cambios frente a la versión anterior
 
 - Eliminado el fallback que aceptaba **cualquier** teléfono + código en `server.js`.
-- Eliminados los PINes hardcodeados del bundle; la verificación ocurre solo en servidor.
+- Eliminados los PINes hardcodeados del bundle, del panel demo y del esquema semilla; la verificación ocurre solo en servidor.
 - `esDominioGlobal` / `esAdministradora` se calculan desde el **rol de BD**, no desde `localStorage`.
 - Las respuestas de error ya no incluyen `error.message` (evita fuga de detalles internos).
 - CORS configurable por origen en lugar de `*`.
@@ -64,10 +78,15 @@ El PIN **nunca** se compara ni se almacena en el navegador. La respuesta de logi
 
 - [x] Capa de seguridad compartida (`lib/server/`)
 - [x] Login con verificación server-side y token firmado
-- [x] APIs de usuarios protegidas por rol
+- [x] APIs de usuarios, sedes, agenda, deberes y entregas protegidas por rol
 - [x] Servidor local alineado con las APIs serverless
-- [x] Migración SQL de RLS y hashes (preparada, **sin aplicar**)
-- [ ] Frontend usando `/api/*` en vez de Supabase directo
-- [ ] Modo Sustentación limitado a `import.meta.env.DEV`
-- [ ] Bucket privado + URLs firmadas
-- [ ] Aplicación de RLS en producción
+- [x] Frontend usando `/api/*` en vez de Supabase directo
+- [x] Modo Sustentación limitado a `import.meta.env.DEV` (`/api/auth/demo` da 404 en producción)
+- [x] PINes eliminados del bundle, del panel demo y del esquema semilla
+- [x] Bucket privado + URLs firmadas + validación MIME/tamaño en servidor
+- [x] Migración SQL de RLS y revocación de PINes (preparada, **sin aplicar**)
+- [ ] Configurar `SESSION_SECRET`, `SUPABASE_SERVICE_ROLE_KEY` y `ALLOWED_ORIGIN` en Vercel
+- [ ] Rotar `VERCEL_OIDC_TOKEN` expuesto en `.env.local`
+- [ ] Asignar PINes temporales a los perfiles semilla mediante `PATCH /api/usuarios/:id`
+- [ ] Aplicar `supabase_rls_seguro.sql` en producción
+- [ ] Verificar despliegue con `npm run lint`, `npm test`, `npm run build` y prueba de login

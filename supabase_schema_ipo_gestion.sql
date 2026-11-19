@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS public.perfiles (
     telefono TEXT UNIQUE NOT NULL,
     rol TEXT DEFAULT 'Pastor',
     sede_id UUID REFERENCES public.sedes(id) ON DELETE SET NULL,
-    pin_acceso TEXT DEFAULT '123456',
+    pin_acceso TEXT DEFAULT NULL,
     requiere_cambio_pin BOOLEAN DEFAULT TRUE,
     activo BOOLEAN DEFAULT TRUE,
     notas TEXT,
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS public.perfiles (
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='perfiles' AND column_name='pin_acceso') THEN
-        ALTER TABLE public.perfiles ADD COLUMN pin_acceso TEXT DEFAULT '123456';
+        ALTER TABLE public.perfiles ADD COLUMN pin_acceso TEXT DEFAULT NULL;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='perfiles' AND column_name='requiere_cambio_pin') THEN
         ALTER TABLE public.perfiles ADD COLUMN requiere_cambio_pin BOOLEAN DEFAULT TRUE;
@@ -117,54 +117,24 @@ CREATE TABLE IF NOT EXISTS public.entregas_deberes (
     UNIQUE(deber_id, usuario_id)
 );
 
--- 7. POLÍTICAS DE SEGURIDAD RLS (SEGURAS Y HABILITANTES PARA VERIFICACIÓN Y GESTIÓN)
+-- 7. RLS ESTRICTO: el navegador no consulta estas tablas directamente.
+--    Las APIs serverless operan con service_role y aplican la autorización.
 ALTER TABLE public.sedes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.perfiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.agenda ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deberes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.entregas_deberes ENABLE ROW LEVEL SECURITY;
 
--- Políticas de Sedes: Lectura abierta para Directorio
-DROP POLICY IF EXISTS "Lectura de sedes" ON public.sedes;
-CREATE POLICY "Lectura de sedes" ON public.sedes FOR SELECT USING (true);
+-- Sin políticas para anon/authenticated: RLS deniega todo por defecto.
+-- No se crean políticas FOR ALL USING (true).
 
-DROP POLICY IF EXISTS "Gestion de sedes" ON public.sedes;
-CREATE POLICY "Gestion de sedes" ON public.sedes FOR ALL USING (true);
-
--- Políticas de Perfiles: Verificación telefónica y lectura institucional
-DROP POLICY IF EXISTS "Lectura de perfiles" ON public.perfiles;
-CREATE POLICY "Lectura de perfiles" ON public.perfiles FOR SELECT USING (true);
-
-DROP POLICY IF EXISTS "Gestion de perfiles" ON public.perfiles;
-CREATE POLICY "Gestion de perfiles" ON public.perfiles FOR ALL USING (true);
-
--- Políticas de Agenda y Deberes
-DROP POLICY IF EXISTS "Lectura de agenda" ON public.agenda;
-CREATE POLICY "Lectura de agenda" ON public.agenda FOR ALL USING (true);
-
-DROP POLICY IF EXISTS "Gestion de deberes" ON public.deberes;
-CREATE POLICY "Gestion de deberes" ON public.deberes FOR ALL USING (true);
-
-DROP POLICY IF EXISTS "Gestion de entregas" ON public.entregas_deberes;
-CREATE POLICY "Gestion de entregas" ON public.entregas_deberes FOR ALL USING (true);
-
--- 8. CONFIGURACIÓN DEL BUCKET DE STORAGE PARA SOPORTES EN SUPABASE
--- Permite almacenar y consultar PDFs de balances financieros y actas
+-- 8. BUCKET PRIVADO DE SOPORTES.
+-- El servidor valida MIME/tamaño y devuelve URLs firmadas de corta duración.
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('soportes-institucionales', 'soportes-institucionales', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+VALUES ('soportes-institucionales', 'soportes-institucionales', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
 
-DROP POLICY IF EXISTS "Acceso publico lectura soportes" ON storage.objects;
-CREATE POLICY "Acceso publico lectura soportes" ON storage.objects 
-FOR SELECT USING (bucket_id = 'soportes-institucionales');
-
-DROP POLICY IF EXISTS "Subida de soportes institucionales" ON storage.objects;
-CREATE POLICY "Subida de soportes institucionales" ON storage.objects 
-FOR INSERT WITH CHECK (bucket_id = 'soportes-institucionales');
-
-DROP POLICY IF EXISTS "Actualizacion de soportes institucionales" ON storage.objects;
-CREATE POLICY "Actualizacion de soportes institucionales" ON storage.objects 
-FOR UPDATE USING (bucket_id = 'soportes-institucionales');
+-- No se crean políticas públicas sobre storage.objects.
 
 -- 9. DATOS SEMILLA REALES: ESTRUCTURA OFICIAL DE LA MISIÓN PANAMERICANA (SIN REGISTROS FICTICIOS)
 -- Eliminar registros ficticios de demostraciones previas si existían en la base de datos
@@ -196,17 +166,20 @@ VALUES
     ('Sede Nacional Misión Panamericana', 'Bogotá D.C.', 'Cundinamarca', 'Nacional', 'Carrera 13 # 63-39 Chapinero', '+57 321 643 3191', 'Sede_Nacional')
 ON CONFLICT DO NOTHING;
 
--- Personal Oficial Registrado (con PIN personal asignado)
+-- Personal Oficial Registrado. SIN PINes en el repositorio: cada miembro recibe
+-- un PIN temporal generado por el servidor y debe cambiarlo en su primer ingreso.
 INSERT INTO public.perfiles (nombre_completo, telefono, rol, pin_acceso, requiere_cambio_pin, activo, notas)
 VALUES 
-    ('José Orlando Arcila', '+57 311 387 0976', 'Pastor', '387097', false, true, 'Pastor Titular Sede Central Roldanillo · Desarrollador y Administrador General del Sistema'),
-    ('Nancy García', '+57 310 427 8831', 'Administracion', '427883', false, true, 'Encargada de Administración Zonal y Contabilidad (Dominio Global)'),
-    ('Gabriel González', '+57 310 857 0176', 'Presbitero', '857017', false, true, 'Presbítero Principal y Miembro de Junta Directiva (Dominio Global)'),
-    ('Dra. Elizabeth Nieto', '+57 312 747 6470', 'Abogado', '747647', false, true, 'Dirección de Asesoría Jurídica y Notarial (Dominio Global)'),
-    ('Armando Arboleda', '+57 321 643 3191', 'Presidente Nacional', '643319', false, true, 'Presidente General Misión Panamericana de Colombia (Dominio Global)')
+    ('José Orlando Arcila', '+57 311 387 0976', 'Pastor', NULL, true, true, 'Pastor Titular Sede Central Roldanillo · Desarrollador y Administrador General del Sistema'),
+    ('Nancy García', '+57 310 427 8831', 'Administracion', NULL, true, true, 'Encargada de Administración Zonal y Contabilidad (Dominio Global)'),
+    ('Gabriel González', '+57 310 857 0176', 'Presbitero', NULL, true, true, 'Presbítero Principal y Miembro de Junta Directiva (Dominio Global)'),
+    ('Dra. Elizabeth Nieto', '+57 312 747 6470', 'Abogado', NULL, true, true, 'Dirección de Asesoría Jurídica y Notarial (Dominio Global)'),
+    ('Armando Arboleda', '+57 321 643 3191', 'Presidente Nacional', NULL, true, true, 'Presidente General Misión Panamericana de Colombia (Dominio Global)')
 ON CONFLICT (telefono) DO UPDATE SET 
     nombre_completo = EXCLUDED.nombre_completo,
     rol = EXCLUDED.rol,
+    pin_acceso = NULL,
+    requiere_cambio_pin = TRUE,
     activo = EXCLUDED.activo,
     notas = EXCLUDED.notas;
 

@@ -3,10 +3,10 @@ import {
   User, MapPin, Church, Shield, UserPlus, 
   Users, Edit2, ToggleLeft, ToggleRight, Smartphone, Loader2, RefreshCw, 
   CheckCircle2, Compass, Award, X, Save, Scale, Building2, Search,
-  Calendar, Clock, ExternalLink, ChevronRight, Info, AlertTriangle, PhoneCall, KeyRound, Plus, Trash2
+  Calendar, Clock, ExternalLink, ChevronRight, Info, PhoneCall, KeyRound, Plus, Trash2
 } from 'lucide-react';
-import { supabase } from '../SupabaseClient';
-import { useAuth, guardarPinLocal } from '../context/AuthContext';
+import { api } from '../apiClient';
+import { useAuth } from '../context/AuthContext';
 
 // Icono oficial de WhatsApp estilizado
 const IconWhatsApp = ({ size = 18, className = "" }) => (
@@ -152,7 +152,6 @@ export default function RegistroPastor() {
   const { perfil } = useAuth();
   const [pestanaActiva, setPestanaActiva] = useState('lista');
   const [usuarios, setUsuarios] = useState(DIRECTORIO_INICIAL);
-  const [sedes, setSedes] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [mensajeExito, setMensajeExito] = useState(false);
@@ -185,83 +184,64 @@ export default function RegistroPastor() {
   const [guardandoEdicion, setGuardandoEdicion] = useState(false);
   const [editHorarios, setEditHorarios] = useState([]);
 
-  useEffect(() => {
-    cargarDirectorio();
-    cargarSedes();
-  }, []);
-
   const cargarSedes = async () => {
     try {
-      const { data, error } = await supabase
-        .from('sedes')
-        .select('*')
-        .order('nombre', { ascending: true });
-
-      if (!error && data && data.length > 0) {
-        setSedes(data);
-        if (!sedeSeleccionada) setSedeSeleccionada(data[0].id);
+      const respuesta = await api('/sedes');
+      const datos = respuesta.data || [];
+      if (datos.length > 0 && !sedeSeleccionada) {
+        setSedeSeleccionada(datos[0].id);
       }
-    } catch (err) {
-      console.warn('Carga de sedes en modo local institucional');
+    } catch (error) {
+      console.warn('No se pudo cargar el listado de sedes:', error.message);
     }
   };
 
   const cargarDirectorio = async () => {
+    const baseInicial = DIRECTORIO_INICIAL;
     try {
       setCargando(true);
-      const guardadoLocal = localStorage.getItem('ipo_directorio_sedes_v2');
-      let baseInicial = DIRECTORIO_INICIAL;
-      if (guardadoLocal) {
-        try {
-          baseInicial = JSON.parse(guardadoLocal);
-        } catch (e) {}
-      }
-      const { data, error } = await supabase
-        .from('perfiles')
-        .select(`
-          id,
-          nombre_completo,
-          telefono,
-          rol,
-          activo,
-          sede_id,
-          sedes ( id, nombre, ciudad, departamento, direccion, telefono_contacto )
-        `)
-        .order('nombre_completo', { ascending: true });
+      const respuesta = await api('/usuarios');
+      const datos = respuesta.data || [];
 
-      if (!error && data && data.length > 0) {
-        // Filtrar cualquier registro ficticio antiguo y enriquecer registros reales con los horarios de culto
-        const reales = data.filter(
-          u => !NOMBRES_FICTICIOS_EXCLUIDOS.includes((u.nombre_completo || '').toLowerCase().trim())
-        );
+      // Filtrar registros ficticios históricos y enriquecer con horarios de la sede.
+      const reales = datos.filter(
+        u => !NOMBRES_FICTICIOS_EXCLUIDOS.includes((u.nombre_completo || '').toLowerCase().trim())
+      );
 
-        if (reales.length > 0) {
-          const datosCompletos = reales.map((u) => {
-            const plantillaFallback = DIRECTORIO_INICIAL.find(p => p.nombre_completo.toLowerCase() === u.nombre_completo.toLowerCase()) || DIRECTORIO_INICIAL[0];
-            return {
-              ...u,
-              sedes: {
-                ...plantillaFallback.sedes,
-                ...(u.sedes || {}),
-                direccion: u.sedes?.direccion || plantillaFallback.sedes?.direccion || 'Calle Principal Centro',
-                horarios: u.sedes?.horarios || plantillaFallback.sedes?.horarios || []
-              }
-            };
-          });
-          setUsuarios(datosCompletos);
-        } else {
-          setUsuarios(baseInicial);
-        }
+      if (reales.length > 0) {
+        const datosCompletos = reales.map((u) => {
+          const plantillaFallback = DIRECTORIO_INICIAL.find(
+            p => p.nombre_completo.toLowerCase() === u.nombre_completo.toLowerCase()
+          ) || DIRECTORIO_INICIAL[0];
+          return {
+            ...u,
+            sedes: {
+              ...plantillaFallback.sedes,
+              ...(u.sedes || {}),
+              direccion: u.sedes?.direccion || plantillaFallback.sedes?.direccion || 'Calle Principal Centro',
+              horarios: u.sedes?.horarios || plantillaFallback.sedes?.horarios || [],
+            },
+          };
+        });
+        setUsuarios(datosCompletos);
       } else {
         setUsuarios(baseInicial);
       }
     } catch (error) {
-      console.warn('Usando directorio oficial predeterminado:', error);
+      console.warn('Usando directorio institucional de referencia:', error.message);
       setUsuarios(baseInicial);
     } finally {
       setCargando(false);
     }
   };
+
+  useEffect(() => {
+    // Carga inicial del directorio protegido y del catálogo de sedes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    cargarDirectorio();
+    cargarSedes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Filtrado reactivo en tiempo real
   const pastoresFiltrados = usuarios.filter((u) => {
@@ -334,76 +314,72 @@ export default function RegistroPastor() {
 
     setGuardandoEdicion(true);
     try {
-      const numNormalizado = editTelefono.startsWith('+') ? editTelefono : `+57 ${editTelefono.replace(/\D/g, '')}`;
+      const numNormalizado = editTelefono.startsWith('+')
+        ? editTelefono
+        : `+57 ${editTelefono.replace(/\D/g, '')}`;
       const pinLimpio = editPin.replace(/\D/g, '').slice(0, 6);
+      const esRegistroReal = !['mp-', 'usr-'].some(prefix => usuarioEditando.id.startsWith(prefix));
 
-      if (pinLimpio && pinLimpio.length === 6) {
-        // Si es 123456 forzamos que el pastor cree su propio PIN al entrar
-        guardarPinLocal(numNormalizado, pinLimpio, pinLimpio === '123456');
-      }
-
-      if (!usuarioEditando.id.startsWith('mp-')) {
-        const camposUpdate = {
-          nombre_completo: editNombre,
+      if (esRegistroReal) {
+        const cuerpo = {
+          nombreCompleto: editNombre,
           telefono: numNormalizado,
-          rol: editRol,
           activo: editActivo,
-          updated_at: new Date().toISOString()
         };
-        if (pinLimpio && pinLimpio.length === 6) {
-          camposUpdate.pin_acceso = pinLimpio;
-          camposUpdate.requiere_cambio_pin = pinLimpio === '123456';
+        // El rol solo lo cambia el dominio global; el servidor vuelve a validarlo.
+        if (perfil?.esDominioGlobal) cuerpo.rol = editRol;
+        await api(`/usuarios/${usuarioEditando.id}`, { metodo: 'PUT', cuerpo });
+
+        // El PIN se envía una sola vez y se hashea en el servidor.
+        if (/^\d{6}$/.test(pinLimpio)) {
+          await api(`/usuarios/${usuarioEditando.id}`, {
+            metodo: 'PATCH',
+            cuerpo: { pinNuevo: pinLimpio },
+          });
         }
-        await supabase
-          .from('perfiles')
-          .update(camposUpdate)
-          .eq('id', usuarioEditando.id);
+
+        if (usuarioEditando.sede_id) {
+          await api(`/sedes/${usuarioEditando.sede_id}`, {
+            metodo: 'PUT',
+            cuerpo: { direccion: editDireccion, horarios: editHorarios },
+          });
+        }
       }
 
-      setUsuarios(prev => {
-        const actualizados = prev.map(u => {
-          if (u.id === usuarioEditando.id) {
-            return {
-              ...u,
-              nombre_completo: editNombre,
-              telefono: numNormalizado,
-              rol: editRol,
-              activo: editActivo,
-              sedes: {
-                ...(u.sedes || {}),
-                direccion: editDireccion || u.sedes?.direccion,
-                horarios: editHorarios
-              }
-            };
+      const rolFinal = perfil?.esDominioGlobal ? editRol : usuarioEditando.rol;
+      setUsuarios(prev => prev.map(u => u.id === usuarioEditando.id
+        ? {
+            ...u,
+            nombre_completo: editNombre,
+            telefono: numNormalizado,
+            rol: rolFinal,
+            activo: editActivo,
+            sedes: {
+              ...(u.sedes || {}),
+              direccion: editDireccion || u.sedes?.direccion,
+              horarios: editHorarios,
+            },
           }
-          return u;
-        });
-        try {
-          localStorage.setItem('ipo_directorio_sedes_v2', JSON.stringify(actualizados));
-        } catch (e) {
-          console.warn('Error guardando en almacenamiento local:', e);
-        }
-        return actualizados;
-      });
+        : u));
 
       if (pastorFicha && pastorFicha.id === usuarioEditando.id) {
         setPastorFicha(prev => ({
           ...prev,
           nombre_completo: editNombre,
           telefono: numNormalizado,
-          rol: editRol,
+          rol: rolFinal,
           sedes: {
             ...(prev.sedes || {}),
             direccion: editDireccion || prev.sedes?.direccion,
-            horarios: editHorarios
-          }
+            horarios: editHorarios,
+          },
         }));
       }
 
-      const msgPin = (pinLimpio && pinLimpio.length === 6)
-        ? `\nPIN actualizado a: ${pinLimpio}${pinLimpio === '123456' ? ' (se le pedirá crear uno personal en su próximo ingreso)' : ''}`
+      const msgPin = /^\d{6}$/.test(pinLimpio)
+        ? '\nPIN actualizado. Entrégalo al ministro por un canal privado.'
         : '';
-      alert(`¡Expediente de ${editNombre} actualizado exitosamente!\n\nNueva línea autorizada: ${numNormalizado}${msgPin}`);
+      alert(`Expediente de ${editNombre} actualizado.\nNueva línea autorizada: ${numNormalizado}${msgPin}`);
       setUsuarioEditando(null);
     } catch (error) {
       alert('Error actualizando expediente: ' + error.message);
@@ -414,11 +390,11 @@ export default function RegistroPastor() {
 
   const alternarEstado = async (id, estadoActual) => {
     try {
-      if (!id.startsWith('mp-')) {
-        await supabase
-          .from('perfiles')
-          .update({ activo: !estadoActual })
-          .eq('id', id);
+      if (!['mp-', 'usr-'].some(prefix => id.startsWith(prefix))) {
+        await api(`/usuarios/${id}`, {
+          metodo: 'PUT',
+          cuerpo: { activo: !estadoActual },
+        });
       }
       setUsuarios(prev => prev.map(u => u.id === id ? { ...u, activo: !estadoActual } : u));
     } catch (error) {
@@ -433,26 +409,34 @@ export default function RegistroPastor() {
     setGuardando(true);
     try {
       const numeroFormateado = telefono.startsWith('+') ? telefono : `+57 ${telefono.replace(/\D/g, '')}`;
-      const pinAsignado = (pinInicial.replace(/\D/g, '').length === 6)
-        ? pinInicial.replace(/\D/g, '')
-        : '123456';
-      const exigirCambio = pinAsignado === '123456';
+      const pinSolicitado = pinInicial.replace(/\D/g, '');
 
-      guardarPinLocal(numeroFormateado, pinAsignado, exigirCambio);
+      // El servidor genera y hashea el PIN; solo se muestra una vez al administrador.
+      const respuesta = await api('/usuarios', {
+        metodo: 'POST',
+        cuerpo: {
+          nombreCompleto,
+          telefono: numeroFormateado,
+          rol: rolSeleccionado,
+          pin: /^\d{4,8}$/.test(pinSolicitado) ? pinSolicitado : undefined,
+        },
+      });
+
+      const perfilCreado = respuesta.data?.perfil;
+      const pinTemporal = respuesta.data?.pinTemporal;
 
       const nuevoUsuario = {
-        id: `usr-${Date.now()}`,
+        ...perfilCreado,
+        id: perfilCreado?.id || `usr-${Date.now()}`,
         nombre_completo: nombreCompleto,
         telefono: numeroFormateado,
         rol: rolSeleccionado,
-        pin_acceso: pinAsignado,
-        requiere_cambio_pin: exigirCambio,
         activo: true,
         sedes: {
-          id: `sede-${Date.now()}`,
+          id: perfilCreado?.sede_id || `sede-${Date.now()}`,
           nombre: `Iglesia Panamericana ${departamento}`,
           ciudad: departamento === 'Valle del Cauca' ? 'Cali' : departamento === 'Risaralda' ? 'Pereira' : 'Sede Municipal',
-          departamento: departamento,
+          departamento,
           direccion: direccionNueva || 'Carrera Principal # 10-20',
           telefono_contacto: numeroFormateado,
           zona: `Zona Sur-Occidente (${departamento})`,
@@ -462,23 +446,10 @@ export default function RegistroPastor() {
             { dia: 'Miércoles', hora: '07:00 PM - 08:30 PM', culto: 'Culto de Doctrina Bíblica', tipo: 'Enseñanza' },
             { dia: 'Viernes', hora: '09:00 AM - 11:30 AM', culto: 'Ayuno Zonal y Clamor', tipo: 'Oración' },
             { dia: 'Sábado', hora: '06:30 PM - 08:00 PM', culto: 'Culto de Jóvenes y Familias', tipo: 'Ministerios' },
-            { dia: 'Lunes', hora: 'Todo el día', culto: 'Descanso Ministerial Pastoral (Institucional IPO)', tipo: 'Descanso' }
-          ]
-        }
+            { dia: 'Lunes', hora: 'Todo el día', culto: 'Descanso Ministerial Pastoral (Institucional IPO)', tipo: 'Descanso' },
+          ],
+        },
       };
-
-      try {
-        await supabase.from('perfiles').insert([{
-          nombre_completo: nombreCompleto,
-          telefono: numeroFormateado,
-          rol: rolSeleccionado,
-          pin_acceso: pinAsignado,
-          requiere_cambio_pin: exigirCambio,
-          activo: true
-        }]);
-      } catch (errDb) {
-        console.warn('Guardado en memoria de sesión activa');
-      }
 
       setUsuarios(prev => [nuevoUsuario, ...prev]);
       setMensajeExito(true);
@@ -487,11 +458,14 @@ export default function RegistroPastor() {
       setPinInicial('');
       setDireccionNueva('');
 
+      if (pinTemporal) {
+        alert(`Miembro inscrito. PIN temporal: ${pinTemporal}. Entrégalo por un canal privado: deberá cambiarlo en su primer ingreso.`);
+      }
+
       setTimeout(() => {
         setMensajeExito(false);
         setPestanaActiva('lista');
       }, 1000);
-
     } catch (error) {
       alert('Error al registrar: ' + error.message);
     } finally {
@@ -765,7 +739,7 @@ export default function RegistroPastor() {
 
                         {/* 6. Acciones: Actualizar Línea / Suspender (Solo Dominio Global o el propio Pastor en su sede) */}
                         <td className="p-4 text-right pr-6 space-x-1">
-                          {(perfil?.esDominioGlobal || usuario.telefono?.replace(/\D/g, '').slice(-10) === perfil?.telefono?.replace(/\D/g, '').slice(-10)) && (
+                          {perfil?.esDominioGlobal && (
                             <button 
                               onClick={() => abrirEdicion(usuario)}
                               className="inline-flex p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors"
@@ -903,11 +877,11 @@ export default function RegistroPastor() {
                   maxLength={6}
                   value={pinInicial}
                   onChange={(e) => setPinInicial(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Por defecto: 123456 (Temporal)" 
+                  placeholder="Se genera uno temporal si se deja vacío"
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 text-sm font-bold text-slate-800" 
                 />
                 <p className="text-[10px] text-slate-400">
-                  Si lo dejas vacío o en 123456, el sistema le pedirá crear su PIN secreto al entrar por primera vez.
+                  Si lo dejas vacío, el sistema genera un PIN temporal y te lo muestra una sola vez.
                 </p>
               </div>
 
@@ -1320,10 +1294,10 @@ export default function RegistroPastor() {
                   </label>
                   <button
                     type="button"
-                    onClick={() => setEditPin('123456')}
+                    onClick={() => setEditPin('')}
                     className="text-[10px] font-bold bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
                   >
-                    Asignar Temporal (123456)
+                    Generar automáticamente
                   </button>
                 </div>
                 <input 
@@ -1336,7 +1310,7 @@ export default function RegistroPastor() {
                   className="w-full px-3 py-2 border border-blue-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm font-bold text-slate-900 bg-white"
                 />
                 <p className="text-[11px] text-blue-800 leading-tight">
-                  Si asignas <strong>123456</strong>, el pastor deberá crear su propio PIN personal de 6 dígitos en su próximo ingreso.
+                  Si dejas el campo vacío, el servidor genera un PIN aleatorio y el pastor deberá crear el suyo en su próximo ingreso.
                 </p>
               </div>
 
@@ -1346,7 +1320,8 @@ export default function RegistroPastor() {
                   <select
                     value={editRol}
                     onChange={(e) => setEditRol(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm bg-white"
+                    disabled={!perfil?.esDominioGlobal}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm bg-white disabled:bg-slate-100 disabled:text-slate-500"
                   >
                     <option value="Pastor">Pastor Local</option>
                     <option value="Presbitero">Presbítero Zonal</option>
