@@ -27,15 +27,24 @@ DROP POLICY IF EXISTS "Acceso publico lectura soportes" ON storage.objects;
 DROP POLICY IF EXISTS "Subida de soportes institucionales" ON storage.objects;
 DROP POLICY IF EXISTS "Actualizacion de soportes institucionales" ON storage.objects;
 
--- 2. RLS activo SIN políticas = denegar por defecto para anon/authenticated.
---    La clave de servicio (service_role) bypasa RLS y es la única que opera.
+-- 2. Asegurar columnas de seguridad en perfiles y sedes
+ALTER TABLE public.perfiles ADD COLUMN IF NOT EXISTS pin_acceso TEXT;
+ALTER TABLE public.perfiles ADD COLUMN IF NOT EXISTS requiere_cambio_pin BOOLEAN DEFAULT TRUE;
+ALTER TABLE public.perfiles ADD COLUMN IF NOT EXISTS activo BOOLEAN DEFAULT TRUE;
+ALTER TABLE public.perfiles ADD COLUMN IF NOT EXISTS notas TEXT;
+
+ALTER TABLE public.sedes ADD COLUMN IF NOT EXISTS zona TEXT DEFAULT 'Zona Sur-Occidente';
+ALTER TABLE public.sedes ADD COLUMN IF NOT EXISTS direccion TEXT DEFAULT 'Calle Principal Centro';
+ALTER TABLE public.sedes ADD COLUMN IF NOT EXISTS horarios JSONB;
+
+-- 3. Activar Row Level Security estricto (denegar por defecto a internet)
 ALTER TABLE public.sedes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.perfiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.agenda ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.deberes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.entregas_deberes ENABLE ROW LEVEL SECURITY;
 
--- 3. Hashear con scrypt los PINes de los líderes oficiales y revocar cualquier texto plano
+-- 4. Hashear con scrypt los PINes de los líderes oficiales y revocar cualquier texto plano
 UPDATE public.perfiles
 SET pin_acceso = 'scrypt$d8d128b76e956996bea888074a02e673$75372495ef606accceb45970ec844ff5789f18a5e4fe072b85f88c6d6e1f7b82b7d888ef13629a37fbcd6d9f38e85306d170630c7c7f2e44088fb6937753a728',
     requiere_cambio_pin = FALSE
