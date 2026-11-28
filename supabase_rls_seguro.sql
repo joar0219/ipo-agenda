@@ -16,7 +16,7 @@ DECLARE
   politica TEXT;
 BEGIN
   FOR tabla IN SELECT unnest(ARRAY['sedes','perfiles','agenda','deberes','entregas_deberes']) LOOP
-    FOR politica IN SELECT polname FROM pg_policies WHERE schemaname = 'public' AND tablename = tabla LOOP
+    FOR politica IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = tabla LOOP
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', politica, tabla);
     END LOOP;
   END LOOP;
