@@ -9,7 +9,7 @@ import Login from './pages/Login';
 import { Loader2, ShieldCheck } from 'lucide-react';
 
 function ContenidoApp() {
-  const { session, perfil, cargando } = useAuth();
+  const { session, cargando } = useAuth();
 
   // Pantalla de carga mientras el servidor valida el token de acceso
   if (cargando) {
@@ -40,10 +40,7 @@ function ContenidoApp() {
           <Route index element={<Dashboard />} />
           <Route path="agenda" element={<MiAgenda />} />
           <Route path="deberes" element={<MisDeberes />} />
-          <Route
-            path="registro"
-            element={perfil?.esDominioGlobal ? <RegistroPastor /> : <Navigate to="/" replace />}
-          />
+          <Route path="registro" element={<RegistroPastor />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

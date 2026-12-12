@@ -8,7 +8,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Trash2,
-  Filter
+  Filter,
+  Plus,
+  List,
+  Megaphone,
+  Clock,
 } from 'lucide-react';
 import { api } from '../apiClient';
 import { useAuth } from '../context/AuthContext';
@@ -25,15 +29,32 @@ const localizer = dateFnsLocalizer({
   locales,
 });
 
+function aFechaInput(fecha) {
+  const f = fecha instanceof Date ? fecha : new Date(fecha);
+  if (Number.isNaN(f.getTime())) return '';
+  const anio = f.getFullYear();
+  const mes = String(f.getMonth() + 1).padStart(2, '0');
+  const dia = String(f.getDate()).padStart(2, '0');
+  return `${anio}-${mes}-${dia}`;
+}
+
+function parsearFechaLocal(fechaStr) {
+  if (!fechaStr) return null;
+  const [anio, mes, dia] = fechaStr.split('-').map(Number);
+  if (!anio || !mes || !dia) return null;
+  return new Date(anio, mes - 1, dia);
+}
+
 export default function MiAgenda() {
   const { user, perfil } = useAuth();
   const [eventos, setEventos] = useState([]);
   const [filtroAlcance, setFiltroAlcance] = useState('Todos');
+  const [modoVista, setModoVista] = useState('calendario');
 
   // Estados para el Modal de Nuevo Evento
   const [modalAbierto, setModalAbierto] = useState(false);
   const [eventoDetalle, setEventoDetalle] = useState(null);
-  const [fechaSeleccionada, setFechaSeleccionada] = useState(null);
+  const [fechaInput, setFechaInput] = useState(() => aFechaInput(new Date()));
   const [horaInicio, setHoraInicio] = useState('09:00');
   const [horaFin, setHoraFin] = useState('11:00');
   const [nuevoTitulo, setNuevoTitulo] = useState('');
@@ -43,7 +64,6 @@ export default function MiAgenda() {
 
   const cargarAgenda = async () => {
     try {
-      // El servidor ya aplica el filtro de dominio; aquí solo se formatea.
       const respuesta = await api('/agenda');
       const eventosFormateados = (respuesta.data || []).map((evento) => ({
         id: evento.id,
@@ -69,47 +89,57 @@ export default function MiAgenda() {
     cargarAgenda();
   }, [user, perfil]);
 
-  // --- LÓGICA LOGÍSTICA: RESTRICCIÓN DEL LUNES DE DESCANSO ---
-  const handleSelectSlot = (slotInfo) => {
-    const fecha = slotInfo.start;
-    const diaDeLaSemana = fecha.getDay(); // 0 = Domingo, 1 = Lunes, etc.
+  const abrirModalParaFecha = (fechaBase) => {
+    const fecha = fechaBase instanceof Date ? fechaBase : new Date();
+    const valorFecha = aFechaInput(fecha);
+    const esLunes = fecha.getDay() === 1;
 
-    if (diaDeLaSemana === 1) {
-      const confirmarPersonal = window.confirm(
-        "DÍA DE DESCANSO PASTORAL (LUNES)\n\n" +
-        "Por políticas institucionales de la IPO, los días Lunes están reservados para el descanso pastoral y familiar (no se agendan servicios eclesiales ni convocatorias).\n\n" +
-        "¿Deseas anotar únicamente un recordatorio en tu Agenda Personal / Descanso?"
-      );
-      if (!confirmarPersonal) return;
-      setNuevoAlcance('Personal');
-    } else {
-      setNuevoAlcance('Local');
-    }
-
-    setFechaSeleccionada(fecha);
+    setFechaInput(valorFecha);
+    setNuevoAlcance(esLunes ? 'Personal' : 'Local');
     setModalAbierto(true);
+  };
+
+  const handleSelectSlot = (slotInfo) => {
+    abrirModalParaFecha(slotInfo.start);
+  };
+
+  const fechaModalObj = parsearFechaLocal(fechaInput);
+  const esLunesSeleccionado = fechaModalObj ? fechaModalObj.getDay() === 1 : false;
+
+  const manejarCambioFechaInput = (valor) => {
+    setFechaInput(valor);
+    const f = parsearFechaLocal(valor);
+    if (f && f.getDay() === 1) {
+      setNuevoAlcance('Personal');
+    }
   };
 
   // --- GUARDAR ACTIVIDAD EN SUPABASE ---
   const guardarEvento = async (e) => {
     e.preventDefault();
-    if (!nuevoTitulo || !fechaSeleccionada) return;
+    const baseFecha = parsearFechaLocal(fechaInput);
+    if (!nuevoTitulo || !baseFecha) return;
 
-    // Validar que un pastor sin dominio global no intente publicar eventos globales IPO
     if (!perfil?.esDominioGlobal && (nuevoAlcance === 'Nacional_IPO' || nuevoAlcance === 'Zonal')) {
-      alert('Solo el Dominio Global (Administración, Presbiterio, Asesoría Jurídica o Presidencia) puede publicar eventos a nivel general IPO.');
+      alert('Solo la Directiva o Administración puede publicar reuniones de nivel Directiva IPO.');
       return;
     }
 
-    const baseFecha = new Date(fechaSeleccionada);
+    if (baseFecha.getDay() === 1 && nuevoAlcance !== 'Personal' && nuevoAlcance !== 'Descanso') {
+      const confirmarLunes = window.confirm(
+        'Recuerda que los lunes están reservados para el descanso pastoral y familiar. ¿Deseas guardar esta actividad de todos modos?'
+      );
+      if (!confirmarLunes) return;
+    }
+
     const [hI, mI] = (horaInicio || '09:00').split(':').map(Number);
     const [hF, mF] = (horaFin || '11:00').split(':').map(Number);
 
     const fechaInicio = new Date(baseFecha);
-    fechaInicio.setHours(hI || 9, mI || 0, 0, 0);
+    fechaInicio.setHours(Number.isFinite(hI) ? hI : 9, Number.isFinite(mI) ? mI : 0, 0, 0);
 
     const fechaFin = new Date(baseFecha);
-    fechaFin.setHours(hF || 11, mF || 0, 0, 0);
+    fechaFin.setHours(Number.isFinite(hF) ? hF : 11, Number.isFinite(mF) ? mF : 0, 0, 0);
     if (fechaFin <= fechaInicio) {
       fechaFin.setTime(fechaInicio.getTime() + 2 * 60 * 60 * 1000);
     }
@@ -149,18 +179,18 @@ export default function MiAgenda() {
       setNuevoAlcance('Local');
       setEsObligatorio(false);
     } catch (error) {
-      console.error("Error al insertar en base de datos:", error.message);
-      alert("No se pudo registrar la actividad: " + error.message);
+      console.error('Error al insertar en base de datos:', error.message);
+      alert('No se pudo registrar la actividad: ' + error.message);
     }
   };
 
   const eliminarEvento = async (evento) => {
     if (esEventoGlobal(evento) && !perfil?.esDominioGlobal) {
-      alert('Este evento es de nivel institucional IPO. Solo la Directiva o Administración Global puede eliminarlo.');
+      alert('Esta es una reunión de la Directiva IPO. Solo la Directiva o Administración puede eliminarla.');
       return;
     }
     if (!puedeEliminarEvento(evento, perfil, user)) {
-      alert('Solo el creador de la actividad o el dominio global puede eliminarla.');
+      alert('Solo el creador de la actividad o la directiva puede eliminarla.');
       return;
     }
 
@@ -184,12 +214,19 @@ export default function MiAgenda() {
     return true;
   });
 
+  const eventosOrdenados = [...eventosFiltrados].sort((a, b) => a.start - b.start);
+
+  const reunionesDirectiva = eventos
+    .filter(ev => ev.tipo_alcance === 'Zonal' || ev.tipo_alcance === 'Nacional_IPO')
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 4);
+
   const eventStyleGetter = (evento) => {
-    let backgroundColor = '#2563eb'; // Azul: Agenda Eclesial / Comunidad Local
+    let backgroundColor = '#2563eb'; // Azul: Mi Iglesia
     if (evento.tipo_alcance === 'Personal' || evento.tipo_alcance === 'Descanso') {
-      backgroundColor = '#059669'; // Esmeralda: Agenda Personal del Pastor
+      backgroundColor = '#059669'; // Verde: Personal
     } else if (evento.tipo_alcance === 'Zonal' || evento.tipo_alcance === 'Nacional_IPO') {
-      backgroundColor = '#dc2626'; // Rojo Institucional: Nivel IPO (Zonal / Nacional)
+      backgroundColor = '#dc2626'; // Rojo: Directiva IPO
     }
     return {
       style: {
@@ -201,117 +238,286 @@ export default function MiAgenda() {
         display: 'block',
         fontSize: '0.8rem',
         fontWeight: '600',
-        padding: '3px 7px'
-      }
+        padding: '3px 7px',
+      },
     };
   };
 
   const obtenerEtiquetaAlcance = (tipo) => {
-    if (tipo === 'Personal' || tipo === 'Descanso') return 'Agenda Personal';
-    if (tipo === 'Local') return 'Agenda Eclesial (Comunidad)';
-    if (tipo === 'Zonal') return 'Nivel IPO Zonal';
-    if (tipo === 'Nacional_IPO') return 'Nivel IPO Nacional';
+    if (tipo === 'Personal' || tipo === 'Descanso') return 'Personal';
+    if (tipo === 'Local') return 'Mi Iglesia';
+    if (tipo === 'Zonal' || tipo === 'Nacional_IPO') return 'Directiva IPO';
     return tipo;
   };
 
+  const obtenerBadgeClase = (tipo) => {
+    if (tipo === 'Personal' || tipo === 'Descanso') {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    }
+    if (tipo === 'Zonal' || tipo === 'Nacional_IPO') {
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    }
+    return 'bg-blue-50 text-blue-700 border-blue-200';
+  };
+
   return (
-    <div className="space-y-5 animate-in fade-in duration-500 h-full flex flex-col relative">
-      {/* Cabecera de la página y Leyenda de los 3 Niveles de Agenda */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
-              perfil?.esDominioGlobal
-                ? 'bg-blue-50 text-blue-700 border-blue-200'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-            }`}>
-              {perfil?.esDominioGlobal
-                ? 'Dominio Global: Personal + Eclesial + Nivel IPO'
-                : 'Dominio Pastoral: Tu Agenda Personal y Eclesial de tu Comunidad'}
-            </span>
+    <div className="space-y-5 animate-in fade-in duration-500 h-full flex flex-col relative pb-8">
+      {/* Cabecera de Mi Agenda con botón visible + Nueva Actividad */}
+      <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-2xl font-black text-slate-900">Mi Agenda Pastoral</h3>
+            <p className="text-slate-500 text-xs sm:text-sm mt-0.5">
+              Organiza tus actividades personales, las de tu iglesia y consulta las reuniones importantes de la directiva.
+            </p>
           </div>
-          <h3 className="text-2xl font-black text-slate-900">Agenda Ministerial Unificada</h3>
-          <p className="text-slate-500 text-xs sm:text-sm">
-            Selecciona cualquier día en el calendario para programar actividades personales, servicios de tu iglesia o eventos IPO.
-          </p>
+
+          <button
+            type="button"
+            onClick={() => abrirModalParaFecha(new Date())}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer shrink-0"
+          >
+            <Plus size={18} />
+            <span>Nueva Actividad</span>
+          </button>
         </div>
 
-        {/* Filtros por tipo de Agenda */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1 mr-1">
-            <Filter size={13} /> Ver:
+        {/* Barra de filtros + Alternador Calendario / Lista fácil */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-slate-400 uppercase flex items-center gap-1 mr-1">
+              <Filter size={13} /> Mostrar:
+            </span>
+            <button
+              type="button"
+              onClick={() => setFiltroAlcance('Todos')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                filtroAlcance === 'Todos'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Todas ({eventos.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroAlcance('Personal')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                filtroAlcance === 'Personal'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+              Personal
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroAlcance('Local')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                filtroAlcance === 'Local'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-blue-400"></span>
+              Mi Iglesia
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltroAlcance('IPO')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                filtroAlcance === 'IPO'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-red-400"></span>
+              Directiva IPO
+            </button>
+          </div>
+
+          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => setModoVista('calendario')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                modoVista === 'calendario'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarIcon size={14} />
+              <span>Calendario</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setModoVista('lista')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                modoVista === 'lista'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List size={14} />
+              <span>Lista fácil</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Bloque superior: Reuniones Importantes de la Directiva */}
+      <div className="bg-white rounded-3xl border border-rose-200 p-4 sm:p-5 shadow-xs">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <Megaphone size={18} className="text-rose-600 shrink-0" />
+            <h4 className="font-bold text-slate-900 text-sm sm:text-base">
+              Reuniones Importantes de la Directiva
+            </h4>
+          </div>
+          <span className="text-[11px] font-semibold text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200">
+            {reunionesDirectiva.length} {reunionesDirectiva.length === 1 ? 'reunión' : 'reuniones'}
           </span>
-          <button
-            onClick={() => setFiltroAlcance('Todos')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              filtroAlcance === 'Todos'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Todas ({eventos.length})
-          </button>
-          <button
-            onClick={() => setFiltroAlcance('Personal')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              filtroAlcance === 'Personal'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-            }`}
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-            Personal
-          </button>
-          <button
-            onClick={() => setFiltroAlcance('Local')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              filtroAlcance === 'Local'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
-            }`}
-          >
-            <span className="w-2 h-2 rounded-full bg-blue-400"></span>
-            Eclesial (Iglesia)
-          </button>
-          <button
-            onClick={() => setFiltroAlcance('IPO')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              filtroAlcance === 'IPO'
-                ? 'bg-red-600 text-white shadow-xs'
-                : 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
-            }`}
-          >
-            <span className="w-2 h-2 rounded-full bg-red-400"></span>
-            Nivel IPO
-          </button>
         </div>
+
+        {reunionesDirectiva.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            No hay reuniones importantes de la directiva programadas por el momento.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {reunionesDirectiva.map((ev) => (
+              <button
+                key={ev.id}
+                type="button"
+                onClick={() => setEventoDetalle(ev)}
+                className="text-left p-3.5 rounded-2xl border border-rose-200 bg-rose-50/50 hover:bg-rose-50 transition-colors cursor-pointer space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold text-rose-700 uppercase">Directiva IPO</span>
+                  {ev.es_obligatorio && (
+                    <span className="text-[10px] font-bold bg-rose-600 text-white px-1.5 py-0.5 rounded-full">
+                      Obligatoria
+                    </span>
+                  )}
+                </div>
+                <p className="font-bold text-slate-900 text-xs sm:text-sm line-clamp-1">{ev.title}</p>
+                <p className="text-[11px] text-rose-800 font-medium flex items-center gap-1 capitalize">
+                  <Clock size={12} />
+                  <span>
+                    {ev.start?.toLocaleDateString('es-CO', {
+                      weekday: 'short',
+                      day: 'numeric',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Contenedor del Calendario */}
-      <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6 flex-1 min-h-[600px]">
-        <Calendar
-          localizer={localizer}
-          events={eventosFiltrados}
-          startAccessor="start"
-          endAccessor="end"
-          style={{ height: '70vh', minHeight: '600px' }}
-          culture="es"
-          selectable={true}
-          onSelectSlot={handleSelectSlot}
-          onSelectEvent={(ev) => setEventoDetalle(ev)}
-          messages={{
-            next: "Sig",
-            previous: "Ant",
-            today: "Hoy",
-            month: "Mes",
-            week: "Semana",
-            day: "Día",
-            agenda: "Lista",
-            noEventsInRange: "No hay actividades programadas en este rango."
-          }}
-          eventPropGetter={eventStyleGetter}
-        />
-      </div>
+      {/* Contenedor Principal: Vista Calendario o Lista Fácil */}
+      {modoVista === 'calendario' ? (
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 sm:p-6 flex-1 min-h-[600px]">
+          <Calendar
+            localizer={localizer}
+            events={eventosFiltrados}
+            startAccessor="start"
+            endAccessor="end"
+            style={{ height: '70vh', minHeight: '600px' }}
+            culture="es"
+            selectable={true}
+            onSelectSlot={handleSelectSlot}
+            onSelectEvent={(ev) => setEventoDetalle(ev)}
+            messages={{
+              next: 'Sig',
+              previous: 'Ant',
+              today: 'Hoy',
+              month: 'Mes',
+              week: 'Semana',
+              day: 'Día',
+              agenda: 'Lista',
+              noEventsInRange: 'No hay actividades programadas en este rango.',
+            }}
+            eventPropGetter={eventStyleGetter}
+          />
+        </div>
+      ) : (
+        <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+          {eventosOrdenados.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <CalendarIcon size={36} className="text-slate-300 mx-auto" />
+              <p className="font-bold text-slate-700">No hay actividades en esta vista.</p>
+              <p className="text-xs text-slate-500">
+                Haz clic en &quot;Nueva Actividad&quot; para agregar una reunión o recordatorio.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {eventosOrdenados.map((ev) => {
+                const diaNumero = ev.start?.getDate();
+                const mesCorto = ev.start?.toLocaleDateString('es-CO', { month: 'short' });
+                const horaTexto = ev.start?.toLocaleTimeString('es-CO', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const diaSemana = ev.start?.toLocaleDateString('es-CO', { weekday: 'long' });
+
+                return (
+                  <div
+                    key={ev.id}
+                    onClick={() => setEventoDetalle(ev)}
+                    className="p-4 sm:p-5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center shrink-0">
+                      <span className="text-lg font-black text-slate-900 leading-none">{diaNumero}</span>
+                      <span className="text-[10px] font-bold text-slate-500 uppercase mt-0.5">{mesCorto}</span>
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h5 className="font-bold text-slate-900 text-sm sm:text-base truncate">{ev.title}</h5>
+                        <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${obtenerBadgeClase(ev.tipo_alcance)}`}>
+                          {obtenerEtiquetaAlcance(ev.tipo_alcance)}
+                        </span>
+                        {ev.es_obligatorio && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                            Obligatoria
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 capitalize mt-0.5">
+                        {diaSemana} · {horaTexto}
+                      </p>
+                      {ev.descripcion && (
+                        <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ev.descripcion}</p>
+                      )}
+                    </div>
+
+                    {puedeEliminarEvento(ev, perfil, user) && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          eliminarEvento(ev);
+                        }}
+                        className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors shrink-0 cursor-pointer"
+                        title="Eliminar actividad"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* --- MODAL EMERGENTE PARA PROGRAMAR NUEVA ACTIVIDAD --- */}
       {modalAbierto && (
@@ -320,31 +526,26 @@ export default function MiAgenda() {
             <div className="flex justify-between items-center p-5 border-b border-slate-100 bg-slate-900 text-white">
               <h3 className="font-bold flex items-center gap-2">
                 <CalendarIcon size={18} className="text-blue-400" />
-                Programar en Agenda
+                Nueva Actividad en Agenda
               </h3>
               <button
+                type="button"
                 onClick={() => setModalAbierto(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={guardarEvento} className="p-5 space-y-4">
-              <div className="bg-blue-50 text-blue-900 text-xs p-3 rounded-xl border border-blue-200 flex gap-2 items-start">
-                <AlertCircle size={16} className="mt-0.5 shrink-0 text-blue-600" />
-                <p>
-                  Fecha seleccionada:{' '}
-                  <strong className="capitalize">
-                    {fechaSeleccionada?.toLocaleDateString('es-CO', {
-                      weekday: 'long',
-                      day: 'numeric',
-                      month: 'long',
-                      year: 'numeric'
-                    })}
-                  </strong>
-                </p>
-              </div>
+              {esLunesSeleccionado && (
+                <div className="bg-amber-50 text-amber-900 text-xs p-3 rounded-xl border border-amber-200 flex gap-2 items-start">
+                  <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+                  <p>
+                    <strong>Lunes de Descanso Pastoral:</strong> Por política de la IPO se protege este día para descanso familiar. Se preseleccionó tu agenda <strong>Personal</strong>.
+                  </p>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-600 uppercase">Título de la Actividad</label>
@@ -354,8 +555,19 @@ export default function MiAgenda() {
                   autoFocus
                   value={nuevoTitulo}
                   onChange={(e) => setNuevoTitulo(e.target.value)}
-                  placeholder="Ej. Visita pastoral, Culto de Doctrina, Asamblea..."
+                  placeholder="Ej. Visita pastoral, Culto especial, Cita médica..."
                   className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm font-semibold"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-600 uppercase">Fecha</label>
+                <input
+                  type="date"
+                  required
+                  value={fechaInput}
+                  onChange={(e) => manejarCambioFechaInput(e.target.value)}
+                  className="w-full px-3.5 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm font-semibold"
                 />
               </div>
 
@@ -381,26 +593,21 @@ export default function MiAgenda() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-600 uppercase">Tipo de Agenda (Dominio)</label>
+                <label className="text-xs font-bold text-slate-600 uppercase">¿Para quién es esta actividad?</label>
                 <select
                   value={nuevoAlcance}
                   onChange={(e) => setNuevoAlcance(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 text-sm bg-white font-semibold text-slate-800"
                 >
-                  <option value="Personal">🟢 Agenda Personal (Privada del Pastor)</option>
-                  <option value="Local">🔵 Agenda Eclesial (Comunidad / Iglesia Local)</option>
+                  <option value="Personal">🟢 Personal — Solo visible para ti</option>
+                  <option value="Local">🔵 Mi Iglesia — Cultos y eventos de tu congregación</option>
                   {perfil?.esDominioGlobal && (
                     <>
-                      <option value="Zonal">🔴 Nivel IPO Zonal (Sur-Occidente)</option>
-                      <option value="Nacional_IPO">🔴 Nivel IPO Nacional (Misión Panamericana)</option>
+                      <option value="Zonal">🔴 Directiva IPO — Reuniones importantes de la directiva (Zonal)</option>
+                      <option value="Nacional_IPO">🔴 Directiva IPO — Reunión Nacional</option>
                     </>
                   )}
                 </select>
-                {!perfil?.esDominioGlobal && (
-                  <p className="text-[11px] text-slate-400">
-                    Como Pastor Local tienes dominio completo sobre tu Agenda Personal y la Agenda Eclesial de tu comunidad.
-                  </p>
-                )}
               </div>
 
               <div className="space-y-1.5">
@@ -409,7 +616,7 @@ export default function MiAgenda() {
                   rows={2}
                   value={nuevaDescripcion}
                   onChange={(e) => setNuevaDescripcion(e.target.value)}
-                  placeholder="Detalles del lugar, predicador o requerimientos..."
+                  placeholder="Detalles del lugar, predicador o recordatorios..."
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
                 />
               </div>
@@ -422,7 +629,7 @@ export default function MiAgenda() {
                     onChange={(e) => setEsObligatorio(e.target.checked)}
                     className="rounded border-slate-300 text-blue-600"
                   />
-                  <span>Marcar como asistencia o servicio prioritario</span>
+                  <span>Marcar como asistencia obligatoria</span>
                 </label>
               )}
 
@@ -430,7 +637,7 @@ export default function MiAgenda() {
                 <button
                   type="button"
                   onClick={() => setModalAbierto(false)}
-                  className="flex-1 py-2.5 px-4 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  className="flex-1 py-2.5 px-4 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -455,7 +662,11 @@ export default function MiAgenda() {
               <span className="text-xs font-bold uppercase tracking-wider text-blue-300">
                 {obtenerEtiquetaAlcance(eventoDetalle.tipo_alcance)}
               </span>
-              <button onClick={() => setEventoDetalle(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setEventoDetalle(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X size={20} />
               </button>
             </div>
@@ -474,14 +685,14 @@ export default function MiAgenda() {
                     day: 'numeric',
                     month: 'long',
                     hour: '2-digit',
-                    minute: '2-digit'
+                    minute: '2-digit',
                   })}
                 </p>
                 <p>
                   <strong>Finalización:</strong>{' '}
                   {eventoDetalle.end?.toLocaleString('es-CO', {
                     hour: '2-digit',
-                    minute: '2-digit'
+                    minute: '2-digit',
                   })}
                 </p>
               </div>
@@ -499,7 +710,7 @@ export default function MiAgenda() {
                 <button
                   type="button"
                   onClick={() => setEventoDetalle(null)}
-                  className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold cursor-pointer ml-auto"
                 >
                   Cerrar
                 </button>

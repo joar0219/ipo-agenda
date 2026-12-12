@@ -1,10 +1,31 @@
 import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { User, Settings, LogOut, Menu, Bell, FileText, AlertCircle, Users, ChevronDown, ShieldCheck, Eye } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+
+const TITULOS_RUTA = {
+  '/': {
+    titulo: 'Inicio',
+    subtitulo: 'Misión Panamericana de Colombia · Zona Sur-Occidente',
+  },
+  '/agenda': {
+    titulo: 'Mi Agenda',
+    subtitulo: 'Actividades personales, iglesia y directiva',
+  },
+  '/deberes': {
+    titulo: 'Informes y Documentos',
+    subtitulo: 'Entregas y documentación requerida',
+  },
+  '/registro': {
+    titulo: 'Directorio de Iglesias',
+    subtitulo: 'Sedes, direcciones, horarios y contacto',
+  },
+};
 
 export default function Header({ usuarioActual, setSidebarAbierto }) {
   const [menuPerfilAbierto, setMenuPerfilAbierto] = useState(false);
   const [notificacionesAbiertas, setNotificacionesAbiertas] = useState(false);
+  const { pathname } = useLocation();
   const {
     logout,
     perfil,
@@ -13,40 +34,42 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
     perfilesDisponibles,
     modoPresentacion,
     alternarModoPresentacion,
-    alternarVistaPastorDesarrollador
+    alternarVistaPastorDesarrollador,
   } = useAuth();
+
+  const cabeceraActual = TITULOS_RUTA[pathname] || TITULOS_RUTA['/'];
 
   const notificaciones = [
     {
       id: 1,
       tipo: 'urgente',
-      titulo: 'Agenda y Deberes Institucionales (Sur-Occidente)',
-      texto: 'Recuerda verificar los compromisos eclesiales y soportes mensuales de tu sede.',
+      titulo: 'Informes y Documentos (Sur-Occidente)',
+      texto: 'Recuerda verificar los compromisos de tu iglesia y subir los soportes mensuales a tiempo.',
       icono: FileText,
       colorIcono: 'text-rose-600',
       bgIcono: 'bg-rose-100',
-      leido: false
+      leido: false,
     },
     {
       id: 2,
       tipo: 'advertencia',
       titulo: 'Descanso Pastoral (Lunes)',
-      texto: 'El sistema protege el día lunes para descanso ministerial y familiar.',
+      texto: 'El sistema protege el día lunes para el descanso pastoral y familiar.',
       icono: AlertCircle,
       colorIcono: 'text-amber-600',
       bgIcono: 'bg-amber-100',
-      leido: false
+      leido: false,
     },
     {
       id: 3,
       tipo: 'info',
-      titulo: 'Coordinación Directiva IPO',
-      texto: 'Presbítero Gabriel González, Nancy García y Presidencia Nacional conectados en agenda.',
+      titulo: 'Reuniones de la Directiva IPO',
+      texto: 'Consulta en Mi Agenda las próximas convocatorias zonales y nacionales.',
       icono: User,
       colorIcono: 'text-blue-600',
       bgIcono: 'bg-blue-100',
-      leido: true
-    }
+      leido: true,
+    },
   ];
 
   const noLeidas = notificaciones.filter(n => !n.leido).length;
@@ -54,11 +77,11 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
   const irAPerfil = () => {
     setMenuPerfilAbierto(false);
     alert(
-      `Expediente Institucional - Misión Panamericana de Colombia\n\n` +
+      `Mi Perfil - Misión Panamericana de Colombia\n\n` +
       `Nombre: ${usuarioActual.nombre}\n` +
       `Rol: ${usuarioActual.rol}\n` +
-      `Dominio: ${perfil?.esDominioGlobal ? 'Dominio Global (Directivo / Administración)' : 'Dominio Local (Pastoral y Comunidad)'}\n` +
-      `Sede: ${usuarioActual.direccion}\n` +
+      `Permisos: ${perfil?.esDominioGlobal ? 'Directiva / Administración Zonal' : 'Pastor Local'}\n` +
+      `Iglesia / Sede: ${usuarioActual.direccion}\n` +
       `Ubicación: ${usuarioActual.lugar}`
     );
   };
@@ -66,16 +89,16 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
   const irAConfiguracion = () => {
     setMenuPerfilAbierto(false);
     alert(
-      "Preferencias del Sistema:\n" +
-      "• Organización: Misión Panamericana de Colombia (IPO)\n" +
-      "• Zona Territorial: Sur-Occidente\n" +
-      "• Alcances de Agenda: Personal, Eclesial (Comunidad) e Institucional IPO"
+      'Información de la Zona:\n' +
+      '• Organización: Misión Panamericana de Colombia (IPO)\n' +
+      '• Zona Territorial: Sur-Occidente (Valle, Risaralda, Quindío, Caldas, Chocó)\n' +
+      '• Agenda: Personal, Mi Iglesia y Directiva IPO'
     );
   };
 
   const cerrarSesion = async () => {
     setMenuPerfilAbierto(false);
-    const confirmar = window.confirm("¿Deseas cerrar tu sesión institucional?");
+    const confirmar = window.confirm('¿Deseas cerrar tu sesión?');
     if (confirmar) {
       await logout();
     }
@@ -83,21 +106,28 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
 
   return (
     <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-4 md:px-8 shadow-sm z-20 shrink-0">
-      {/* Grupo izquierdo: Botón móvil + Título + Conmutador SuperAdmin / Sustentación */}
+      {/* Grupo izquierdo: Botón móvil + Título contextual */}
       <div className="flex items-center gap-3">
         <button
           onClick={() => setSidebarAbierto(true)}
-          className="md:hidden p-2 text-slate-500 hover:bg-slate-100 rounded-lg transition-colors"
+          className="md:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+          aria-label="Abrir menú"
         >
           <Menu size={24} />
         </button>
 
-        <div>
-          <h2 className="text-lg font-bold text-slate-800 hidden sm:block">Agenda y Directorio IPO</h2>
-          <span className="text-[11px] text-slate-400 hidden sm:block font-medium">
-            {perfil?.esDominioGlobal ? 'Dominio Global Institucional' : 'Dominio Pastoral Local'}
-          </span>
-          <img src="/logo-ipo.png" alt="Logo IPO" className="w-8 h-8 rounded-lg object-contain bg-white sm:hidden border border-slate-200" />
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/logo-ipo.png"
+            alt="Logo IPO"
+            className="w-8 h-8 rounded-lg object-contain bg-white sm:hidden border border-slate-200"
+          />
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-800 leading-tight">{cabeceraActual.titulo}</h2>
+            <span className="text-[11px] text-slate-500 hidden sm:block font-medium">
+              {cabeceraActual.subtitulo}
+            </span>
+          </div>
         </div>
 
         {/* BOTÓN EXCLUSIVO DE DESARROLLO (no existe en producción) */}
@@ -110,17 +140,17 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                 : 'bg-slate-900 text-white border-slate-800 hover:bg-slate-800'
             }`}
-            title="Como Desarrollador y Pastor puedes alternar entre tu Dominio Global de Administrador y la vista de Pastor Local"
+            title="Alternar entre vista Directiva y vista Pastor Local"
           >
             {perfil?.modoVistaLocal ? (
               <>
                 <Eye size={14} className="text-emerald-600" />
-                <span>Vista actual: Pastor Local (Cambiar a Dominio Global)</span>
+                <span>Vista actual: Pastor Local (Cambiar a Directiva)</span>
               </>
             ) : (
               <>
                 <ShieldCheck size={14} className="text-emerald-400" />
-                <span>Dominio Global Activo (Probar vista Pastor Local)</span>
+                <span>Vista Directiva Activa (Probar vista Pastor)</span>
               </>
             )}
           </button>
@@ -155,7 +185,8 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
               setNotificacionesAbiertas(!notificacionesAbiertas);
               setMenuPerfilAbierto(false);
             }}
-            className="relative p-2 text-slate-500 hover:bg-slate-100 rounded-full transition-colors"
+            className="relative p-2 text-slate-500 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
+            aria-label="Notificaciones"
           >
             <Bell size={22} />
             {noLeidas > 0 && (
@@ -168,7 +199,7 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
           {notificacionesAbiertas && (
             <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-200">
               <div className="flex items-center justify-between p-4 border-b border-slate-100 bg-slate-50/50">
-                <h3 className="font-semibold text-slate-800">Notificaciones Institucionales</h3>
+                <h3 className="font-semibold text-slate-800">Recordatorios</h3>
                 <span className="text-[11px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">Zona Sur-Occidente</span>
               </div>
 
@@ -230,7 +261,7 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
             <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-200">
               <div className="p-3 bg-slate-50 border-b border-slate-100">
                 <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                  {perfil?.esDominioGlobal ? 'Dominio Global IPO' : 'Dominio Pastoral Local'}
+                  {perfil?.esDominioGlobal ? 'Directiva / Administración IPO' : 'Pastor Local'}
                 </p>
                 <p className="text-sm font-bold text-slate-800 mt-1">{usuarioActual.nombre}</p>
                 <p className="text-xs text-blue-600 font-medium">{usuarioActual.rol}</p>
@@ -248,7 +279,7 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
                   >
                     <span className="flex items-center gap-2 font-semibold">
                       <ShieldCheck size={15} className="text-emerald-600" />
-                      <span>Alternar Dominio Global/Local</span>
+                      <span>Alternar vista Directiva / Pastor</span>
                     </span>
                   </div>
                 )}
@@ -258,14 +289,14 @@ export default function Header({ usuarioActual, setSidebarAbierto }) {
                   onClick={irAPerfil}
                 >
                   <User size={16} />
-                  <span>Expediente Institucional</span>
+                  <span>Mi Perfil</span>
                 </div>
                 <div
                   className="flex items-center gap-2 p-2 hover:bg-slate-50 rounded-lg cursor-pointer text-sm text-slate-700 transition-colors"
                   onClick={irAConfiguracion}
                 >
                   <Settings size={16} />
-                  <span>Jurisdicción y Sedes</span>
+                  <span>Información de la Zona</span>
                 </div>
                 {import.meta.env.DEV && (
                   <div

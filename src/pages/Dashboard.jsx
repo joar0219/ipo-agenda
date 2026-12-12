@@ -1,384 +1,412 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, AlertTriangle, CircleDollarSign, Plus, Calendar, Trash2, Users, Church, ArrowRight } from 'lucide-react';
+import {
+  CalendarDays,
+  FileCheck2,
+  Church,
+  Megaphone,
+  ArrowRight,
+  Calendar,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  Plus,
+} from 'lucide-react';
 import { api } from '../apiClient';
 import { useAuth } from '../context/AuthContext';
 import { puedeEliminarEvento } from '../permisosAgenda';
 
+function formatearFechaLegible(fechaIso) {
+  if (!fechaIso) return '';
+  const fecha = new Date(fechaIso);
+  if (Number.isNaN(fecha.getTime())) return '';
+  return fecha.toLocaleDateString('es-CO', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatearFechaCorta(fechaStr) {
+  if (!fechaStr) return 'Sin fecha límite';
+  const partes = String(fechaStr).slice(0, 10).split('-');
+  if (partes.length !== 3) return fechaStr;
+  const fecha = new Date(Number(partes[0]), Number(partes[1]) - 1, Number(partes[2]));
+  return fecha.toLocaleDateString('es-CO', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export default function Dashboard() {
   const { user, perfil } = useAuth();
   const [eventos, setEventos] = useState([]);
+  const [deberesLista, setDeberesLista] = useState([]);
   const [cargando, setCargando] = useState(true);
-  const [deberesTotales, setDeberesTotales] = useState(0);
-  const [deberesCompletados, setDeberesCompletados] = useState(0);
-  
-  // Estados para el formulario de nuevo evento
-  const [titulo, setTitulo] = useState('');
-  const [tipoAlcance, setTipoAlcance] = useState('Local');
-  const [fechaInicio, setFechaInicio] = useState('');
-  const [fechaFin, setFechaFin] = useState('');
-  const [esObligatorio, setEsObligatorio] = useState(false);
-  const [mensajeForm, setMensajeForm] = useState({ tipo: '', texto: '' });
+  const [ahora] = useState(() => Date.now());
 
-  const obtenerAgenda = async () => {
+  const cargarInicio = async () => {
     try {
-      const respuesta = await api('/agenda');
-      setEventos(respuesta.data || []);
-    } catch (error) {
-      console.error('Error cargando la agenda:', error.message);
+      setCargando(true);
+      const [resAgenda, resDeberes] = await Promise.allSettled([
+        api('/agenda'),
+        api('/deberes'),
+      ]);
+
+      if (resAgenda.status === 'fulfilled') {
+        setEventos(resAgenda.value.data || []);
+      }
+
+      if (resDeberes.status === 'fulfilled') {
+        const { deberes = [], entregas = [] } = resDeberes.value.data || {};
+        const idActual = user?.id || perfil?.id;
+        const entregasPropias = {};
+        entregas.forEach((entrega) => {
+          if (!idActual || entrega.usuario_id === idActual) {
+            entregasPropias[entrega.deber_id] = entrega;
+          }
+        });
+
+        setDeberesLista(
+          deberes.map((d) => ({
+            id: d.id,
+            titulo: d.titulo,
+            fechaLimite: d.fecha_limite,
+            prioridad: d.prioridad || 'MEDIA',
+            entregado: entregasPropias[d.id]?.estado === 'completado',
+          })),
+        );
+      }
     } finally {
       setCargando(false);
     }
   };
 
-  const obtenerEstadisticasDeberes = async () => {
-    try {
-      const respuesta = await api('/deberes');
-      const { deberes = [], entregas = [] } = respuesta.data || {};
-      setDeberesTotales(deberes.length);
-      setDeberesCompletados(
-        entregas.filter((entrega) => entrega.estado === 'completado').length,
-      );
-    } catch (error) {
-      console.error('Error obteniendo estadísticas:', error.message);
-    }
-  };
-
   useEffect(() => {
-    // Carga inicial de datos desde la API: los estados se actualizan tras el await.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    obtenerAgenda();
-    obtenerEstadisticasDeberes();
-  }, [user]);
-
-  const guardarEvento = async (e) => {
-    e.preventDefault();
-    setMensajeForm({ tipo: '', texto: '' });
-
-    if (!titulo || !fechaInicio || !fechaFin) {
-      setMensajeForm({ tipo: 'error', texto: 'Por favor, completa todos los campos esenciales.' });
-      return;
-    }
-
-    // Validación inteligente: Verificar si es lunes (Descanso Ministerial)
-    const diaSeleccionado = new Date(fechaInicio).getDay();
-    if (diaSeleccionado === 1 && tipoAlcance !== 'Descanso') {
-      const confirmar = window.confirm("¡Atención! La fecha seleccionada es un Lunes (Descanso Ministerial). ¿Desea registrar la actividad de todas formas?");
-      if (!confirmar) return;
-    }
-
-    // Validación de dominio: un Pastor Local solo puede publicar en su agenda Personal o Eclesial Local
-    if (!perfil?.esDominioGlobal && (tipoAlcance === 'Nacional_IPO' || tipoAlcance === 'Zonal')) {
-      setMensajeForm({ tipo: 'error', texto: 'Solo el Dominio Global puede publicar eventos a nivel general IPO.' });
-      return;
-    }
-
-    try {
-      await api('/agenda', {
-        metodo: 'POST',
-        cuerpo: {
-          titulo,
-          tipoAlcance,
-          fechaInicio: new Date(fechaInicio).toISOString(),
-          fechaFin: new Date(fechaFin).toISOString(),
-          esObligatorio,
-        },
-      });
-
-      setMensajeForm({ tipo: 'exito', texto: 'Evento coordinado y guardado con éxito.' });
-      
-      // Limpiar formulario
-      setTitulo('');
-      setFechaInicio('');
-      setFechaFin('');
-      setEsObligatorio(false);
-      
-      // Recargar la lista en tiempo real
-      obtenerAgenda();
-    } catch (error) {
-      setMensajeForm({ tipo: 'error', texto: 'Error al guardar: ' + error.message });
-    }
-  };
+    // Carga inicial de datos desde las APIs seguras del servidor.
+    cargarInicio();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, perfil?.id]);
 
   const eliminarEvento = async (id) => {
-    const confirmar = window.confirm("¿Estás seguro de que deseas cancelar y eliminar esta actividad?");
+    const confirmar = window.confirm('¿Deseas eliminar esta actividad de tu agenda?');
     if (!confirmar) return;
 
     try {
       await api(`/agenda/${id}`, { metodo: 'DELETE' });
-      obtenerAgenda();
+      setEventos((prev) => prev.filter((ev) => ev.id !== id));
     } catch (error) {
-      alert('Error al eliminar: ' + error.message);
+      alert('No se pudo eliminar: ' + error.message);
     }
   };
 
-  const obtenerColorTipo = (tipo) => {
-    switch(tipo) {
-      case 'Nacional_IPO': return 'bg-red-500';
-      case 'Zonal': return 'bg-red-500';
-      case 'Local': return 'bg-blue-500';
-      case 'Personal': return 'bg-green-500';
-      case 'Descanso': return 'bg-slate-400';
-      default: return 'bg-slate-200';
-    }
+  const ordenarPorProximidad = (lista) => {
+    const futuros = lista
+      .filter((ev) => new Date(ev.fecha_fin || ev.fecha_inicio).getTime() >= ahora - 86400000)
+      .sort((a, b) => new Date(a.fecha_inicio) - new Date(b.fecha_inicio));
+    if (futuros.length > 0) return futuros;
+    return [...lista].sort((a, b) => new Date(b.fecha_inicio) - new Date(a.fecha_inicio));
   };
 
-  // Cálculo de conflictos: eventos que no son de descanso pero están agendados un lunes
-  const conflictos = eventos.filter(ev => {
-    const d = new Date(ev.fecha_inicio).getDay();
-    return d === 1 && ev.tipo_alcance !== 'Descanso';
-  }).length;
+  const reunionesDirectiva = ordenarPorProximidad(
+    eventos.filter((ev) => ev.tipo_alcance === 'Zonal' || ev.tipo_alcance === 'Nacional_IPO'),
+  ).slice(0, 4);
 
-  const porcentajeSoportes = deberesTotales > 0 
-    ? Math.round((deberesCompletados / deberesTotales) * 100)
-    : 100;
+  const misActividades = ordenarPorProximidad(
+    eventos.filter((ev) => ev.tipo_alcance !== 'Zonal' && ev.tipo_alcance !== 'Nacional_IPO'),
+  ).slice(0, 5);
+
+  const deberesPendientes = deberesLista.filter((d) => !d.entregado).length;
+  const deberesCompletados = deberesLista.filter((d) => d.entregado).length;
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
-        <div className="flex items-center gap-4">
-          <img 
-            src="/logo-ipo.png" 
-            alt="Iglesia Panamericana de Occidente" 
-            className="w-16 h-16 rounded-2xl object-contain bg-white p-1 shadow-md border border-slate-200 shrink-0" 
-          />
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+    <div className="space-y-6 animate-in fade-in duration-500 pb-8">
+      {/* Bienvenida + 3 Accesos Rápidos Principales */}
+      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <img
+              src="/logo-ipo.png"
+              alt="Iglesia Panamericana de Occidente"
+              className="w-16 h-16 rounded-2xl object-contain bg-white p-1 shadow-md border border-slate-200 shrink-0"
+            />
+            <div>
+              <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
                 Misión Panamericana de Colombia · Zona Sur-Occidente
               </span>
-            </div>
-            <h3 className="text-2xl font-black text-slate-800 tracking-tight">Panel de Control General</h3>
-            <p className="text-slate-500 text-xs sm:text-sm">
-          {perfil?.esAdministradora 
-            ? `Panel Zonal a cargo de ${perfil?.nombre_completo} (Administradora Zonal - Risaralda, Valle, Chocó)`
-            : "Avance de sincronización de agendas y rendición de cuentas con la administración zonal."}
-        </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Tarjetas de Estadísticas Reales */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex items-start gap-4">
-          <div className="p-3 bg-blue-100 text-blue-600 rounded-xl">
-            <CalendarClock size={24} />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-slate-500">Eventos en agenda</p>
-            <h4 className="text-2xl font-bold text-slate-800">{eventos.length}</h4>
-            <p className="text-xs text-blue-600 font-medium mt-1">Sincronizado con el servidor</p>
-          </div>
-        </div>
-
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex items-start gap-4">
-          <div className={`p-3 rounded-xl ${conflictos > 0 ? 'bg-amber-100 text-amber-600' : 'bg-emerald-100 text-emerald-600'}`}>
-            <AlertTriangle size={24} />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-slate-500">Conflictos con Descanso</p>
-            <h4 className={`text-2xl font-bold ${conflictos > 0 ? 'text-amber-600' : 'text-slate-800'}`}>{conflictos}</h4>
-            <p className="text-xs font-medium mt-1 text-slate-500">
-              {conflictos > 0 ? 'Actividades en día Lunes' : 'Días de descanso respetados'}
-            </p>
-          </div>
-        </div>
-
-        {/* Tarjeta Adaptativa: Auditoría Zonal para Nancy o Deberes para el Pastor */}
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 flex flex-col justify-center">
-          <div className="flex items-start gap-4 mb-3">
-            <div className="p-3 bg-emerald-100 text-emerald-600 rounded-xl">
-              <CircleDollarSign size={24} />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-500">
-                {perfil?.esAdministradora ? "Rendición Zonal Sur-Occidente" : "Cumplimiento Deberes"}
+              <h3 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-1">
+                Bienvenido, {perfil?.nombre_completo || 'Pastor'}
+              </h3>
+              <p className="text-slate-500 text-xs sm:text-sm">
+                {perfil?.sede_nombre || 'Congregación Local IPO'} · Todo tu trabajo ministerial en un solo lugar.
               </p>
-              <h4 className="text-xl font-bold text-slate-800">
-                {perfil?.esAdministradora ? "10 de 12 Sedes al día" : `${deberesCompletados} de ${deberesTotales} completados`}
+            </div>
+          </div>
+        </div>
+
+        {/* 3 Tarjetas de Acceso Rápido */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Link
+            to="/agenda"
+            className="group p-4 rounded-2xl border border-blue-200 bg-blue-50/50 hover:bg-blue-50 hover:border-blue-300 transition-all flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                <CalendarDays size={22} />
+              </div>
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm sm:text-base">Mi Agenda</h4>
+                <p className="text-xs text-slate-600">
+                  Ver calendario y agendar actividades
+                </p>
+              </div>
+            </div>
+            <ArrowRight size={18} className="text-blue-600 group-hover:translate-x-1 transition-transform shrink-0" />
+          </Link>
+
+          <Link
+            to="/deberes"
+            className="group p-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 hover:bg-emerald-50 hover:border-emerald-300 transition-all flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                <FileCheck2 size={22} />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h4 className="font-bold text-slate-900 text-sm sm:text-base">Informes y Documentos</h4>
+                  {deberesPendientes > 0 && (
+                    <span className="text-[10px] font-bold bg-rose-600 text-white px-2 py-0.5 rounded-full">
+                      {deberesPendientes} pendiente{deberesPendientes === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600">
+                  Subir documentos o revisar entregas
+                </p>
+              </div>
+            </div>
+            <ArrowRight size={18} className="text-emerald-600 group-hover:translate-x-1 transition-transform shrink-0" />
+          </Link>
+
+          <Link
+            to="/registro"
+            className="group p-4 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100/80 hover:border-slate-300 transition-all flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center shadow-sm shrink-0">
+                <Church size={22} />
+              </div>
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm sm:text-base">Directorio de Iglesias</h4>
+                <p className="text-xs text-slate-600">
+                  Iglesias, direcciones, horarios y eventos
+                </p>
+              </div>
+            </div>
+            <ArrowRight size={18} className="text-slate-700 group-hover:translate-x-1 transition-transform shrink-0" />
+          </Link>
+        </div>
+      </div>
+
+      {/* Bloque Destacado: Reuniones Importantes de la Directiva (IPO) */}
+      <div className="bg-white rounded-3xl border-2 border-rose-200 shadow-xs overflow-hidden">
+        <div className="bg-rose-50/80 px-5 py-4 border-b border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Megaphone size={18} />
+            </div>
+            <div>
+              <h4 className="text-base font-extrabold text-slate-900">
+                Reuniones Importantes de la Directiva (IPO)
               </h4>
+              <p className="text-xs text-rose-800 font-medium">
+                Convocatorias zonales y nacionales visibles para todo el cuerpo ministerial
+              </p>
             </div>
           </div>
-          <div className="w-full bg-slate-100 rounded-full h-2 mt-1">
-            <div 
-              className="bg-emerald-500 h-2 rounded-full transition-all duration-1000"
-              style={{ width: perfil?.esAdministradora ? '83%' : `${porcentajeSoportes}%` }}
-            ></div>
-          </div>
-          <p className="text-xs text-slate-400 mt-2 text-right">
-            {perfil?.esAdministradora ? "83% Soportes radicados en la zona" : `${porcentajeSoportes}% al día`}
-          </p>
-        </div>
-      </div>
 
-      {/* ACCESO DIRECTO DESTACADO AL DIRECTORIO PASTORAL Y HORARIOS */}
-      <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 rounded-3xl p-5 text-white shadow-md border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 bg-blue-600/30 border border-blue-500/40 rounded-2xl flex items-center justify-center shrink-0">
-            <Church size={24} className="text-blue-400" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-500/20 text-blue-300 px-2.5 py-0.5 rounded-full border border-blue-500/30">
-                Directorio Ministerial Oficial
-              </span>
-            </div>
-            <h4 className="text-lg font-bold text-white mt-0.5">Directorio de Pastores, Sedes y Horarios de Culto</h4>
-            <p className="text-xs text-slate-300">
-              Busca pastores por municipio, consulta sus números de WhatsApp autorizados, direcciones y reuniones semanales.
-            </p>
-          </div>
+          <Link
+            to="/agenda"
+            className="text-xs font-bold text-rose-700 hover:text-rose-900 inline-flex items-center gap-1 self-start sm:self-auto"
+          >
+            <span>Ver toda la agenda</span>
+            <ArrowRight size={14} />
+          </Link>
         </div>
 
-        <Link
-          to="/registro"
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shrink-0 hover:scale-102"
-        >
-          <Users size={16} />
-          <span>Consultar Pastores y Sedes</span>
-          <ArrowRight size={15} />
-        </Link>
-      </div>
-
-      {/* Sección Principal de Trabajo */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
-        {/* Formulario de Alta */}
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 h-fit">
-          <h4 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
-            <Plus size={20} className="text-blue-600" />
-            Agendar Actividad
-          </h4>
-          
-          <form onSubmit={guardarEvento} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Título de la actividad</label>
-              <input 
-                type="text" 
-                value={titulo}
-                onChange={(e) => setTitulo(e.target.value)}
-                placeholder="Ej. Junta Extraordinaria, Servicio..."
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-              />
+        <div className="p-5">
+          {cargando ? (
+            <p className="text-sm text-slate-500">Cargando reuniones de la directiva...</p>
+          ) : reunionesDirectiva.length === 0 ? (
+            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-sm text-slate-600">
+              No hay reuniones importantes de la directiva programadas por ahora. Cuando la directiva publique una convocatoria aparecerá destacada aquí.
             </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Alcance de la Agenda</label>
-              <select 
-                value={tipoAlcance}
-                onChange={(e) => setTipoAlcance(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-              >
-                <option value="Personal">Personal (Privada del Pastor)</option>
-                <option value="Local">Eclesial (Comunidad / Iglesia Local)</option>
-                {perfil?.esDominioGlobal && (
-                  <>
-                    <option value="Zonal">Nivel IPO Zonal (Sur-Occidente)</option>
-                    <option value="Nacional_IPO">Nivel IPO Nacional (Misión Panamericana)</option>
-                  </>
-                )}
-                <option value="Descanso">Descanso Ministerial</option>
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Inicio (Fecha y Hora)</label>
-                <input 
-                  type="datetime-local" 
-                  value={fechaInicio}
-                  onChange={(e) => setFechaInicio(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Finalización</label>
-                <input 
-                  type="datetime-local" 
-                  value={fechaFin}
-                  onChange={(e) => setFechaFin(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-2">
-              <input 
-                type="checkbox" 
-                id="obligatorio"
-                checked={esObligatorio}
-                onChange={(e) => setEsObligatorio(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <label htmlFor="obligatorio" className="text-sm font-medium text-slate-700 select-none">
-                Marcar como Carácter Obligatorio
-              </label>
-            </div>
-
-            <button 
-              type="submit" 
-              className="w-full bg-slate-900 text-white py-2 px-4 rounded-lg hover:bg-slate-800 font-medium text-sm transition-colors mt-2"
-            >
-              Publicar en el Ecosistema
-            </button>
-
-            {mensajeForm.texto && (
-              <div className={`p-3 rounded-lg text-xs font-semibold text-center mt-2 ${mensajeForm.tipo === 'exito' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
-                {mensajeForm.texto}
-              </div>
-            )}
-          </form>
-        </div>
-
-        {/* Visualizador de Agenda Dinámica */}
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden lg:col-span-2">
-          <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
-            <h4 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-              <Calendar size={20} className="text-slate-500" />
-              Línea de Tiempo Unificada
-            </h4>
-          </div>
-          
-          <div className="divide-y divide-slate-100 max-h-[500px] overflow-y-auto">
-            {cargando ? (
-              <div className="p-6 text-center text-slate-500">Sincronizando agenda...</div>
-            ) : eventos.length === 0 ? (
-              <div className="p-6 text-center text-slate-500">No hay actividades programadas.</div>
-            ) : (
-              eventos.map((evento) => (
-                <div key={evento.id} className="p-6 flex items-center gap-4 hover:bg-slate-50 transition-colors group">
-                  <div className={`w-2 h-12 rounded-full ${obtenerColorTipo(evento.tipo_alcance)}`}></div>
-                  <div className="flex-1">
-                    <h5 className="font-semibold text-slate-800">{evento.titulo}</h5>
-                    <p className="text-sm text-slate-500">{evento.tipo_alcance.replace('_', ' ')}</p>
-                  </div>
-                  <div className="text-right flex flex-col items-end gap-2">
-                    <p className="text-sm font-bold text-slate-800 capitalize">
-                      {new Date(evento.fecha_inicio).toLocaleDateString('es-CO', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      {evento.es_obligatorio && (
-                        <span className="inline-block px-2 py-0.5 bg-red-100 text-red-700 text-[10px] font-bold rounded-md">
-                          Obligatorio
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {reunionesDirectiva.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-4 rounded-2xl border border-rose-200 bg-rose-50/40 flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h5 className="font-bold text-slate-900 text-sm leading-snug">{ev.titulo}</h5>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+                        {ev.tipo_alcance === 'Nacional_IPO' ? 'Directiva Nacional' : 'Reunión Directiva'}
+                      </span>
+                      {ev.es_obligatorio && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                          Obligatoria
                         </span>
-                      )}
-                      {puedeEliminarEvento(evento, perfil, user) && (
-                        <button
-                          onClick={() => eliminarEvento(evento.id)}
-                          className="text-slate-300 hover:text-red-500 transition-colors p-1 opacity-0 group-hover:opacity-100"
-                          title="Eliminar actividad"
-                        >
-                          <Trash2 size={16} />
-                        </button>
                       )}
                     </div>
                   </div>
+                  {ev.descripcion && (
+                    <p className="text-xs text-slate-600 line-clamp-2">{ev.descripcion}</p>
+                  )}
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 capitalize pt-1">
+                    <Clock size={13} />
+                    <span>{formatearFechaLegible(ev.fecha_inicio)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Dos columnas limpias: Mis Próximas Actividades + Informes y Documentos Requeridos */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Columna 1: Mis Próximas Actividades */}
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
+            <div className="flex items-center gap-2">
+              <Calendar size={18} className="text-blue-600" />
+              <h4 className="font-bold text-slate-900 text-base">Mis Próximas Actividades</h4>
+            </div>
+            <Link
+              to="/agenda"
+              className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors"
+            >
+              <Plus size={14} />
+              <span>Agendar en Mi Agenda</span>
+            </Link>
+          </div>
+
+          <div className="divide-y divide-slate-100 flex-1">
+            {cargando ? (
+              <div className="p-6 text-center text-sm text-slate-500">Cargando actividades...</div>
+            ) : misActividades.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-700">Tu agenda personal y de iglesia está libre.</p>
+                <p className="text-xs text-slate-500">
+                  Puedes programar visitas, cultos o recordatorios personales desde Mi Agenda.
+                </p>
+              </div>
+            ) : (
+              misActividades.map((evento) => {
+                const esPersonal = evento.tipo_alcance === 'Personal' || evento.tipo_alcance === 'Descanso';
+                return (
+                  <div key={evento.id} className="p-4 flex items-center gap-3 hover:bg-slate-50/70 transition-colors">
+                    <div
+                      className={`w-2 h-10 rounded-full shrink-0 ${
+                        esPersonal ? 'bg-emerald-500' : 'bg-blue-600'
+                      }`}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h5 className="font-bold text-slate-900 text-sm truncate">{evento.titulo}</h5>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            esPersonal
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-blue-50 text-blue-700 border border-blue-200'
+                          }`}
+                        >
+                          {esPersonal ? 'Personal' : 'Mi Iglesia'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 capitalize mt-0.5">
+                        {formatearFechaLegible(evento.fecha_inicio)}
+                      </p>
+                    </div>
+                    {puedeEliminarEvento(evento, perfil, user) && (
+                      <button
+                        onClick={() => eliminarEvento(evento.id)}
+                        className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+                        title="Eliminar actividad"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Columna 2: Informes y Documentos Requeridos */}
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
+            <div className="flex items-center gap-2">
+              <FileCheck2 size={18} className="text-emerald-600" />
+              <div>
+                <h4 className="font-bold text-slate-900 text-base">Informes y Documentos Requeridos</h4>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  {deberesLista.length > 0
+                    ? `${deberesCompletados} de ${deberesLista.length} entregados`
+                    : 'Sin documentos solicitados por ahora'}
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/deberes"
+              className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors"
+            >
+              <span>Gestionar Informes</span>
+              <ArrowRight size={14} />
+            </Link>
+          </div>
+
+          <div className="divide-y divide-slate-100 flex-1">
+            {cargando ? (
+              <div className="p-6 text-center text-sm text-slate-500">Cargando documentos requeridos...</div>
+            ) : deberesLista.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <CheckCircle2 size={28} className="text-emerald-500 mx-auto" />
+                <p className="text-sm font-semibold text-slate-700">¡Estás al día!</p>
+                <p className="text-xs text-slate-500">
+                  No hay informes ni documentos pendientes en este momento.
+                </p>
+              </div>
+            ) : (
+              deberesLista.slice(0, 5).map((deber) => (
+                <div key={deber.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors">
+                  <div className="min-w-0">
+                    <h5 className="font-bold text-slate-900 text-sm truncate">{deber.titulo}</h5>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Fecha límite: <span className="font-semibold text-slate-700">{formatearFechaCorta(deber.fechaLimite)}</span>
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-bold ${
+                      deber.entregado
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {deber.entregado ? 'Entregado' : 'Pendiente'}
+                  </span>
                 </div>
               ))
             )}
           </div>
         </div>
-
       </div>
     </div>
   );
